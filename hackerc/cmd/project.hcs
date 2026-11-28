@@ -1083,6 +1083,25 @@ impl Discovery [
                                 self.warnings.push("include <" + effective_path.clone() + "> -> nie znaleziono " + path_join_safe(base_dir.clone(), path.clone() + ".hcs") + " ani " + path_join_safe(base_dir, path + "/mod.hcs"))
                             ]
                         ]
+                    ] else [
+                        !! NAPRAWA (diagnostyka) - ta sama nazwa modulu `_hks_inc_<plik>`
+                        !! dla DWOCH ROZNYCH plikow (np. `shell.hcs` w aplikacji i
+                        !! `shell.hcs` w bibliotece `gui`) powodowala CICHE pominiecie
+                        !! drugiego z nich -> pozniej mylace `E0425: cannot find ...`.
+                        !! Teraz kolizja jest zglaszana wprost.
+                        match resolve_include_path(effective_path.clone(), base_dir.clone()) [
+                            Some(dup_file) -> [
+                                let di = 0
+                                while di < self.files.len() [
+                                    if self.files[di].flat_name == flat and self.files[di].path != dup_file [
+                                        self.warnings.push("include <" + path.clone() + ">: kolizja nazwy modulu " + flat.clone() + " - plik " + dup_file.clone() + " zostal POMINIETY, bo pod ta sama nazwa zaladowano juz " + self.files[di].path.clone() + " (zmien nazwe jednego z plikow .hcs)")
+                                    ]
+                                    di = di + 1
+                                ]
+                            ]
+                            None -> [
+                            ]
+                        ]
                     ]
                 ]
                 _ -> [
@@ -1510,7 +1529,13 @@ fun cargo_toml_text(crate_name: Str, needs_pyo3: Bool, needs_native_js: Bool, ne
 !!! pierwszej realnej kompilacji `cargo build` wielomodulowego projektu
 !!! w tej sesji (poprzednio niemozliwe bez dostepu do rustc) - ten plik
 !!! implementuje to poprawnie OD RAZU, zamiast powtarzac ten sam blad.
-fun insert_mod_declarations(entry_rust: Str, mod_names: List<Str>) -> Str [
+!!! NAPRAWA (HWDE: E0583 "file not found for module `_hks_inc_*`") -
+!!! `path_prefix` - dla dodatkowej/nazwanej binarki (`--bin-name`) wejscie
+!!! trafia do `src/bin/<nazwa>.rs`, a pliki modulow lezą w `src/`. Samo
+!!! `mod x;` Rust szukalby w `src/bin/x.rs` (a plik tam tez NIE moze lezec -
+!!! Cargo uznalby go za osobna binarke). Dlatego dla takiego wejscia
+!!! emitujemy `#[path = "../x.rs"] mod x;`. Pusty prefiks = stare zachowanie.
+fun insert_mod_declarations(entry_rust: Str, mod_names: List<Str>, path_prefix: Str) -> Str [
     if mod_names.len() == 0 [
         end entry_rust
     ]
@@ -1518,6 +1543,9 @@ fun insert_mod_declarations(entry_rust: Str, mod_names: List<Str>) -> Str [
     let i = 0
     let n = mod_names.len()
     while i < n [
+        if path_prefix.len() > 0 [
+            mod_header = mod_header + "#[path = \"" + path_prefix + mod_names[i] + ".rs\"]\n"
+        ]
         mod_header = mod_header + "mod " + mod_names[i] + ";\n"
         i = i + 1
     ]
@@ -2394,10 +2422,18 @@ fun build_project(entry: Str, out_dir: Str, libs_root: Option<Str>, bootstrap_ro
         fi = fi + 1
     ]
 
-    entry_rust = insert_mod_declarations(entry_rust, mod_names)
+    let mod_path_prefix = ""
+    match bin_name.clone() [
+        Some(_bn_pp) -> [
+            mod_path_prefix = "../"
+        ]
+        None -> [
+        ]
+    ]
+    entry_rust = insert_mod_declarations(entry_rust, mod_names, mod_path_prefix)
     !! ROZBUDOWA (async/coroutines) - runtime `src/_hks_async_rt.rs` + `tokio`.
     if needs_async_rt [
-        entry_rust = insert_raw_header(entry_rust, "#[allow(dead_code, unused_imports)]\nmod _hks_async_rt;\n#[allow(unused_imports)]\nuse crate::_hks_async_rt::*;")
+        entry_rust = insert_raw_header(entry_rust, "#[allow(dead_code, unused_imports)]\n#[path = \"" + mod_path_prefix + "_hks_async_rt.rs\"]\nmod _hks_async_rt;\n#[allow(unused_imports)]\nuse crate::_hks_async_rt::*;")
         match write_file_if_changed(src_dir + "/_hks_async_rt.rs", async_runtime_text()) [
             Ok(_v) -> [
             ]
