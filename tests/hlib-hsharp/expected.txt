@@ -1,0 +1,20 @@
+hlib-hsharp-demo
+✔ colors: kompilacja zakonczona
+✖ colors: cos poszlo nie tak
+⚠ colors: uwaga
+ℹ colors: informacja
+➜ colors: sprobuj ponownie
+✔ colors: bez kolorow
+
+  x error[hs::E0001]: nieznana zmienna 'x'
+   ,--[main.hcs:1:9]
+ 1 | let y = x / 0
+   :         ^
+   :         `-> tu
+ 2 | log(y)
+   `----
+
+  help: zadeklaruj x
+
+hlib spec v1
+hlib blad (oczekiwany): io
