@@ -184,7 +184,11 @@ fun bind_legacy_tests(work: Str) -> TestRun [
     let stub = t_read(p)
     t.has("legacy: naglowek z extern dynamic", stub.clone(), "get <extern:" + into + "/native-cache/libold.so> use <dynamic>\nregion [\n")
     t.has("legacy: add(i64,i32)->i64", stub.clone(), "    fun add(p0: Int, p1: Int) -> Int\n")
-    t.has("legacy: ptr -> Str", stub.clone(), "    fun name_of(p0: Str) -> Str\n")
+    !! NAPRAWA: `Str` NIE moze trafic do `region` (extern "C" z `String` zamiast `char*` -> SIGSEGV), tylko do wrappera
+    t.check("legacy: Str nie trafia do region", not str_contains(stub.clone(), "    fun name_of("))
+    t.has("legacy: wrapper Str -> Str", stub.clone(), "pub fun name_of(a0: Str) -> Str [\n    let rv = \"\"\n    native {Rust} [\n")
+    t.has("legacy: wrapper uzywa link_name", stub.clone(), "#[link_name = \"name_of\"]\n            fn hks_legacy_raw(p0: *const std::os::raw::c_char) -> *const std::os::raw::c_char;")
+    t.has("legacy: wrapper konwertuje CString/CStr", stub.clone(), "let c0 = std::ffi::CString::new(a0.to_string()).unwrap_or_default();")
     t.has("legacy: void bez strzalki", stub.clone(), "    fun reset()\n")
     t.has("legacy: generyk pominiety z powodem", stub.clone(), "!!   - gen (kind=function, generic=true, is_macro=false - patrz docs/HLIB_FORMAT.md sekcja 6")
     t.has("legacy: makro pominiete", stub.clone(), "!!   - mac (kind=function, generic=false, is_macro=true")
@@ -192,6 +196,26 @@ fun bind_legacy_tests(work: Str) -> TestRun [
     t.has("legacy: parametr spoza AbiType", stub.clone(), "!!   - blob (parametr spoza wspieranego AbiType")
     t.has("legacy: zwracany typ spoza AbiType", stub.clone(), "!!   - weird_ret (typ zwracany 'opaque' spoza wspieranego AbiType)")
     t.same("legacy: .so skopiowane do cache", t_read(into + "/native-cache/libold.so"), "OLD-SO")
+
+    !! H# bez `--ffi` (0.9): typy zrodlowe jako {"type":"opaque","struct_name":"string"|"int"|"float"}, a `.so` nazwany od
+    !! pliku zrodlowego (`lib.so`), nie od archiwum (`colors.hlib`)
+    let hs_exports = "{\"exports\":[{\"name\":\"ui_ok\",\"kind\":\"function\",\"params\":[{\"type\":\"opaque\",\"struct_name\":\"string\"}],\"returns\":{\"type\":\"opaque\",\"struct_name\":\"string\"}},{\"name\":\"ui_n\",\"kind\":\"function\",\"params\":[{\"type\":\"opaque\",\"struct_name\":\"int\"}],\"returns\":{\"type\":\"opaque\",\"struct_name\":\"int\"}},{\"name\":\"ui_half\",\"kind\":\"function\",\"params\":[{\"type\":\"opaque\",\"struct_name\":\"float\"}],\"returns\":{\"type\":\"opaque\",\"struct_name\":\"float\"}},{\"name\":\"ui_paint\",\"kind\":\"function\",\"params\":[{\"type\":\"opaque\",\"struct_name\":\"string\"},{\"type\":\"opaque\",\"struct_name\":\"int\"}],\"returns\":{\"type\":\"opaque\",\"struct_name\":\"string\"}},{\"name\":\"ui_flag\",\"kind\":\"function\",\"params\":[],\"returns\":{\"type\":\"opaque\",\"struct_name\":\"bool\"}},{\"name\":\"ui_pt\",\"kind\":\"function\",\"params\":[{\"type\":\"opaque\",\"struct_name\":\"Point\"}]}]}"
+    let uh = work + "/legacy-hsharp"
+    bind_put(uh, "manifest.json", hs_exports)
+    bind_put(uh, "native/x86_64-unknown-linux-musl/lib.so", "H-SO")
+    let into_h = work + "/legacy-hsharp-into"
+    let ph = hbd_legacy_import(uh.clone(), "colors.hlib", "colors", into_h.clone())
+    t.same("h#: sciezka stubu", ph.clone(), into_h.clone() + "/colors_hlib_bind.hcs")
+    let stub_h = t_read(ph)
+    t.same("h#: .so o innej nazwie niz biblioteka trafia do cache", t_read(into_h + "/native-cache/libcolors.so"), "H-SO")
+    t.has("h#: int -> Int w region", stub_h.clone(), "    fun ui_n(p0: Int) -> Int\n")
+    t.has("h#: float -> Float w region", stub_h.clone(), "    fun ui_half(p0: Float) -> Float\n")
+    t.has("h#: string -> wrapper Str", stub_h.clone(), "pub fun ui_ok(a0: Str) -> Str [")
+    t.has("h#: mieszane Str+Int w wrapperze", stub_h.clone(), "pub fun ui_paint(a0: Str, a1: Int) -> Str [")
+    t.has("h#: Int przekazany wprost do funkcji natywnej", stub_h.clone(), "hks_legacy_raw(c0.as_ptr(), a1)")
+    t.has("h#: link do biblioteki w wrapperze", stub_h.clone(), "#[link(name = \"colors\")]")
+    t.has("h#: bool pominiety (reprezentacja i1)", stub_h.clone(), "!!   - ui_flag (typ zwracany 'h#:bool' spoza wspieranego AbiType)")
+    t.has("h#: struct pominiety", stub_h.clone(), "!!   - ui_pt (parametr spoza wspieranego AbiType")
 
     let u2 = work + "/legacy-none"
     bind_put(u2, "manifest.json", exports)
