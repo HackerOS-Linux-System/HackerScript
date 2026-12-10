@@ -358,7 +358,12 @@ impl Parser [
     fun read_angle_segment(self) -> Str [
         let parts = ""
         while not (self.check(DColon, none()) or self.check(RAngle, none()) or self.check(Colon, none())) [
-            parts = parts + self.advance().value
+            let tk = self.advance()
+            !! NAPRAWA: lekser dopisuje `_` do zarezerwowanych slow Rusta (`final` -> `final_`). W `get <extern:/sciezka/final/x.a>`
+            !! to byly KATALOGI, wiec sciezka linkowania sie psula (`-lhs_ui` not found, gdy katalog nazywal sie `final`, `loop`,
+            !! `type`, `match`...). Segment `<...>` to tekst, nie identyfikator Rusta - cofamy przyrostek (lexer::unreserve).
+            let v = unreserve_ident(tk.value.clone(), tk.kind == Ident)
+            parts = parts + v
         ]
         end parts
     ]
