@@ -1,3 +1,4 @@
+include <ui_backend>
 get <std:term> import <c_bold_red::c_bold_yellow::c_bold_cyan::c_bold::c_gray>
 get <std:string> import <str_join>
 
@@ -154,6 +155,11 @@ fun severity_tag_color(severity: Str, text: Str) -> Str [
 ]
 
 fun render_from_lines(lines: List<Str>, filename: Str, line: Int, col: Int, message: Str, code: Str, severity: Str, length: Int) -> Str [
+    !!! Szew UI (patrz ui_backend.hcs): backend z hlib (`nidus`) moze wyrenderowac blok sam; "" = wbudowany renderer.
+    let hooked = ui_backend_diag(lines.clone(), filename.clone(), line, col, message.clone(), code.clone(), severity.clone(), length)
+    if hooked != "" [
+        end hooked
+    ]
     let total = lines.len()
     let line_idx = max_int(0, min_int(line - 1, total - 1))
     let src_line = ""
@@ -239,6 +245,10 @@ fun plural_pl(n: Int, one: Str, few: Str, many: Str) -> Str [
 ]
 
 fun render_diagnostic_summary(errors: Int, warnings: Int) -> Str [
+    let hooked = ui_backend_summary(errors, warnings)
+    if hooked != "" [
+        end hooked
+    ]
     if errors == 0 and warnings == 0 [
         end c_bold("ok") + " - brak bledow i ostrzezen"
     ]
