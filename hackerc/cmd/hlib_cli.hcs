@@ -1,0 +1,81 @@
+get <std:env> import <env_var_or>
+get <std:string> import <str_trim::str_starts_with>
+
+!!! Opcjonalny backend `.hlib` przez CLI `hlib` (implementacja w H#: libs/hlib, jedna na H#/Hacker Lang/HackerScript).
+!!! Wybor: zmienna `HACKERC_HLIB`:
+!!!   (nieustawiona) / "native" - wbudowany kod Rust (domyslnie; hackerc zostaje bez zewnetrznych zaleznosci),
+!!!   "auto"                    - binarka `hlib` z PATH,
+!!!   <sciezka>                 - konkretna binarka `hlib`.
+!!! CLI weryfikuje STRICT (spec §SECURITY) przy kazdym rozpakowaniu/imporcie. Gdy binarki nie da sie uruchomic,
+!!! hackerc wraca do wersji natywnej (z ostrzezeniem) - zadnych twardych zaleznosci.
+fun hlib_cli_bin() -> Str [
+    let v = env_var_or("HACKERC_HLIB", "native")
+    if v == "native" or v == "" [ end "" ]
+    let bin = v.clone()
+    if v == "auto" [ bin = "hlib" ]
+    match run_command(bin.clone(), ["version"]) [
+        Ok(_o) -> [ end bin ]
+        Err(_e) -> [
+            elog("hackerc: HACKERC_HLIB=" + v + " - nie moge uruchomic `" + bin + "`, uzywam wbudowanego hlib")
+            end ""
+        ]
+    ]
+    end ""
+]
+
+!!! stdout CLI (sukces) albo "" + komunikat bledu na stderr.
+fun hlib_cli_out(bin: Str, args: List<Str>) -> Str [
+    match run_command(bin, args) [
+        Ok(o) -> [ end o ]
+        Err(e) -> [
+            elog(str_trim(e))
+            end ""
+        ]
+    ]
+    end ""
+]
+
+fun hlib_cli_ok(bin: Str, args: List<Str>) -> Bool [
+    match run_command(bin, args) [
+        Ok(_o) -> [ end true ]
+        Err(e) -> [
+            elog(str_trim(e))
+            end false
+        ]
+    ]
+    end false
+]
+
+fun hlib_cli_verify(bin: Str, path: Str, pubkey: Str) -> Bool [
+    if pubkey == "" [ end hlib_cli_ok(bin, ["verify", path]) ]
+    end hlib_cli_ok(bin, ["verify", path, "--pubkey", pubkey])
+]
+
+fun hlib_cli_keygen(bin: Str, out: Str) -> Str [
+    !! `hlib keygen` pisze klucz publiczny (hex) na stdout, komunikat o kluczu prywatnym na stderr
+    end str_trim(hlib_cli_out(bin, ["keygen", "--out", out, "--force"]))
+]
+
+!!! --- hlib wbudowany jako biblioteka H# (hs_ui -> hlib), patrz ui_backend.hcs ---
+fun hlib_emb_verify(path: Str, pubkey: Str) -> Bool [
+    let e = ui_hlib_verify(path.clone(), pubkey)
+    if e == "" [ end true ]
+    elog("hlib: " + path + ": " + str_trim(e))
+    end false
+]
+
+fun hlib_emb_manifest(path: Str) -> Str [
+    let m = ui_hlib_manifest(path.clone())
+    if str_starts_with(m.clone(), "!") [
+        elog("hlib: " + path + ": " + str_trim(m))
+        end ""
+    ]
+    end m
+]
+
+fun hlib_emb_extract(path: Str, dir: Str) -> Bool [
+    let e = ui_hlib_extract(path.clone(), dir, "")
+    if e == "" [ end true ]
+    elog("hlib: " + path + ": " + str_trim(e))
+    end false
+]
