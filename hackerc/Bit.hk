@@ -2,7 +2,7 @@
 -> name        => hackerc
 -> version     => 0.6
 -> description => Samo-hostowany transpilator HackerScript do Rusta. Komendy check, lint, build, fmt, lsp, hlib, emit-module.
--> authors     => ["HackerOS Team"]
+-> authors     => ["HackerOS Team <hackeros068@gmail.com>"]
 -> license     => MIT
 -> lang        => HackerScript
 -> using       => 0.6
@@ -10,8 +10,14 @@
 [layout]
 -> cmd => cmd
 
+[dependencies]
+-> colors => newest
+-> nidus  => newest
+-> hlib   => newest
+
 [build]
--> link => static
+-> link     => static
+-> platform => linux-x86_64-gnu
 
 [default-build]
 -> profile => release
