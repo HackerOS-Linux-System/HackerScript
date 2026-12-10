@@ -1,0 +1,188 @@
+get <hlib:colors> import <colors_theme_success::colors_theme_error::colors_theme_warning::colors_theme_info::colors_theme_title::colors_theme_muted::colors_theme_code::colors_theme_key>
+
+get <hlib:nidus> import <nidus_diagnostic_error::nidus_diagnostic_warning::nidus_diagnostic_Diagnostic_set_code::nidus_diagnostic_Diagnostic_set_help::nidus_diagnostic_Diagnostic_set_source_name::nidus_diagnostic_Diagnostic_set_source_code::nidus_diagnostic_Diagnostic_set_labels::Arr_nidus_span_Label_new::Arr_nidus_span_Label_push::nidus_span_primary_label::nidus_style_graphical::nidus_style_ascii::nidus_style_narratable::nidus_style_minimal::nidus_style_json::nidus_style_markdown::nidus_style_github_actions::nidus_style_auto_theme::nidus_style_config_with::nidus_report_render>
+
+get <hlib:hlib> import <hlib_archive_open::hlib_archive_check::hlib_archive_extract_to_dir::hlib_archive_read_manifest_json::hlib_archive_Report_get_ok::hlib_archive_Report_get_problems::hlib_error_HlibError_get_code::hlib_error_HlibError_get_message::hlib_manifest_spec_version::Arr_string_len::Arr_string_get::option_Result_hlib_archive_Archive_hlib_error_HlibError_tag::option_Result_hlib_archive_Archive_hlib_error_HlibError_Ok_get_0::option_Result_hlib_archive_Archive_hlib_error_HlibError_Err_get_0::option_Result_bool_hlib_error_HlibError_tag::option_Result_bool_hlib_error_HlibError_Err_get_0::option_Result_string_hlib_error_HlibError_tag::option_Result_string_hlib_error_HlibError_Ok_get_0::option_Result_string_hlib_error_HlibError_Err_get_0>
+
+!!! hlib (H#) linkuje libzstd i libsodium (`extern static [c, "zstd"]`/`[c, "sodium"]` w hlib_sys.h#); kompilator H# nie wpisuje ich do manifestu fasady.
+get <c:zstd>
+get <c:sodium>
+get <std:env> import <env_var_or>
+get <std:string> import <str_join>
+
+fun ui_backend_name() -> Str [
+    end "colors + nidus + hlib (spec v" + hlib_manifest_spec_version().to_string() + ") przez hlib API"
+]
+
+fun ui_ok_tag(s: Str) -> Str [
+    end colors_theme_success(s)
+]
+
+fun ui_warn_tag(s: Str) -> Str [
+    end colors_theme_warning(s)
+]
+
+fun ui_info_tag(s: Str) -> Str [
+    end colors_theme_info(s)
+]
+
+!!! Pomoc (`hackerc`, `--help`): naglowki, nazwy polecen, flagi, opisy - motyw `colors`.
+fun ui_title(s: Str) -> Str [
+    end colors_theme_title(s)
+]
+
+fun ui_cmd(s: Str) -> Str [
+    end colors_theme_key(s)
+]
+
+fun ui_code(s: Str) -> Str [
+    end colors_theme_code(s)
+]
+
+fun ui_muted(s: Str) -> Str [
+    end colors_theme_muted(s)
+]
+
+!!! Przesuniecie bajtowe (linia, kolumna) -> offset w zrodle zlozonym z `lines` polaczonych "\n".
+fun ui_byte_offset(lines: List<Str>, line: Int, col: Int) -> Int [
+    let off = 0
+    let i = 0
+    let target = line - 1
+    if target > lines.len() [
+        target = lines.len()
+    ]
+    while i < target [
+        off = off + lines[i].len() + 1
+        i = i + 1
+    ]
+    let c = col - 1
+    if c < 0 [
+        c = 0
+    ]
+    end off + c
+]
+
+!!! nidus otacza blok pustymi liniami; `render_many` dodaje wlasne odstepy, wiec obcinamy poczatkowe/koncowe "\n".
+fun ui_strip_nl(s: Str) -> Str [
+    let a = 0
+    let b = s.len()
+    while a < b and s.char_at(a) == "\n" [
+        a = a + 1
+    ]
+    while b > a and s.char_at(b - 1) == "\n" [
+        b = b - 1
+    ]
+    end s.slice(a, b)
+]
+
+fun ui_backend_diag(lines: List<Str>, filename: Str, line: Int, col: Int, message: Str, code: Str, severity: Str, length: Int) -> Str [
+    let source = str_join(lines.clone(), "\n") + "\n"
+    let d = nidus_diagnostic_error(message.clone())
+    if severity == "warning" [
+        d = nidus_diagnostic_warning(message.clone())
+    ]
+    if code != "" [
+        nidus_diagnostic_Diagnostic_set_code(d.clone(), code)
+    ]
+    nidus_diagnostic_Diagnostic_set_source_name(d.clone(), filename)
+    nidus_diagnostic_Diagnostic_set_source_code(d.clone(), source)
+    let n = length
+    if n <= 0 [
+        n = 1
+    ]
+    let ls = Arr_nidus_span_Label_new()
+    Arr_nidus_span_Label_push(ls.clone(), nidus_span_primary_label(ui_byte_offset(lines.clone(), line, col), n, ""))
+    nidus_diagnostic_Diagnostic_set_labels(d.clone(), ls.clone())
+    let style = env_var_or("HACKERC_DIAG_STYLE", "graphical")
+    let st = nidus_style_graphical()
+    if style == "ascii" [ st = nidus_style_ascii() ]
+    if style == "narratable" [ st = nidus_style_narratable() ]
+    if style == "minimal" [ st = nidus_style_minimal() ]
+    if style == "json" [ st = nidus_style_json() ]
+    if style == "markdown" [ st = nidus_style_markdown() ]
+    if style == "github" [ st = nidus_style_github_actions() ]
+    let cfg = nidus_style_config_with(st, nidus_style_auto_theme())
+    end ui_strip_nl(nidus_report_render(d, cfg))
+]
+
+fun ui_backend_summary(errors: Int, warnings: Int) -> Str [
+    let out = ""
+    if errors > 0 [
+        out = colors_theme_error(errors.to_string() + " bledow")
+    ]
+    if warnings > 0 [
+        if out != "" [
+            out = out + "  "
+        ]
+        out = out + colors_theme_warning(warnings.to_string() + " ostrzezen")
+    ]
+    if out == "" [
+        out = colors_theme_success("bez bledow")
+    ]
+    end out
+]
+
+!!! --- hlib API wprost: otwarcie, weryfikacja STRICT, manifest, rozpakowanie --------------------------------------------------
+!!! `HACKERC_HLIB=native` = wbudowany kod Rust, `auto`/sciezka = CLI `hlib`; domyslnie ta biblioteka.
+fun ui_hlib_on() -> Bool [
+    let v = env_var_or("HACKERC_HLIB", "embedded")
+    end v == "embedded" or v == ""
+]
+
+fun ui_hlib_err_text(code: Str, message: Str) -> Str [
+    end "[" + code + "] " + message
+]
+
+fun ui_hlib_problems(rep: hlib_archive_Report) -> Str [
+    let msg = ""
+    let n = Arr_string_len(hlib_archive_Report_get_problems(rep.clone()))
+    let i = 0
+    while i < n [
+        msg = msg + Arr_string_get(hlib_archive_Report_get_problems(rep.clone()), i) + "; "
+        i = i + 1
+    ]
+    if msg == "" [
+        msg = "weryfikacja nie powiodla sie"
+    ]
+    end msg
+]
+
+!!! "" = OK, w przeciwnym razie tekst bledu. Sumy kontrolne, struktura, sciezki (zip-slip), limity; podpis, gdy podano klucz (hex).
+fun ui_hlib_verify(path: Str, pubkey: Str) -> Str [
+    let r = hlib_archive_open(path)
+    if option_Result_hlib_archive_Archive_hlib_error_HlibError_tag(r.clone()) != 0 [
+        let e = option_Result_hlib_archive_Archive_hlib_error_HlibError_Err_get_0(r.clone())
+        end ui_hlib_err_text(hlib_error_HlibError_get_code(e.clone()), hlib_error_HlibError_get_message(e))
+    ]
+    let rep = hlib_archive_check(option_Result_hlib_archive_Archive_hlib_error_HlibError_Ok_get_0(r), pubkey)
+    if hlib_archive_Report_get_ok(rep.clone()) [ end "" ]
+    end ui_hlib_problems(rep)
+]
+
+!!! JSON manifestu albo "!" + tekst bledu
+fun ui_hlib_manifest(path: Str) -> Str [
+    let r = hlib_archive_read_manifest_json(path)
+    if option_Result_string_hlib_error_HlibError_tag(r.clone()) != 0 [
+        let e = option_Result_string_hlib_error_HlibError_Err_get_0(r)
+        end "!" + ui_hlib_err_text(hlib_error_HlibError_get_code(e.clone()), hlib_error_HlibError_get_message(e))
+    ]
+    end option_Result_string_hlib_error_HlibError_Ok_get_0(r)
+]
+
+!!! weryfikuje STRICT, potem rozpakowuje do `dir`; "" = OK
+fun ui_hlib_extract(path: Str, dir: Str, pubkey: Str) -> Str [
+    let r = hlib_archive_open(path)
+    if option_Result_hlib_archive_Archive_hlib_error_HlibError_tag(r.clone()) != 0 [
+        let e = option_Result_hlib_archive_Archive_hlib_error_HlibError_Err_get_0(r.clone())
+        end ui_hlib_err_text(hlib_error_HlibError_get_code(e.clone()), hlib_error_HlibError_get_message(e))
+    ]
+    let a = option_Result_hlib_archive_Archive_hlib_error_HlibError_Ok_get_0(r)
+    let rep = hlib_archive_check(a.clone(), pubkey)
+    if not hlib_archive_Report_get_ok(rep.clone()) [ end ui_hlib_problems(rep) ]
+    let x = hlib_archive_extract_to_dir(a, dir)
+    if option_Result_bool_hlib_error_HlibError_tag(x.clone()) != 0 [
+        let e = option_Result_bool_hlib_error_HlibError_Err_get_0(x)
+        end ui_hlib_err_text(hlib_error_HlibError_get_code(e.clone()), hlib_error_HlibError_get_message(e))
+    ]
+    end ""
+]
