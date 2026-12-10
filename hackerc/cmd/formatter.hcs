@@ -851,7 +851,168 @@ fun rstrip_newlines(s: Str) -> Str [
 
 !!! Formatuje zrodlo `.hcs` -> kanoniczny tekst - parytet z
 !!! `format_source(source, filename)`.
+!!! NAPRAWA (utrata danych) - `hackerc fmt` nie znal blokow `native {Silnik} [ ... ]`: parser dostawal surowy kod
+!!! (np. Rust/C++/JS) i `fmt` bez bledu zapisywal w miejscu plik z smieciami ("null", "Rust", "[println](...)").
+!!! Teraz bloki `native` sa przed parsowaniem zamieniane na `__native__(N)` (tak jak robi to `check`/`build`) i
+!!! przywracane DOSLOWNIE po formatowaniu - bez przetwarzania tresci, wiec rowniez idempotentnie.
+struct FmtNativeExtraction [
+    stripped: Str,
+    raws: List<Str>
+]
+
+fun fmt_is_blank_char(c: Str) -> Bool [
+    end c == " " or c == "\t"
+]
+
+fun fmt_extract_native(source: Str) -> FmtNativeExtraction [
+    let raws: List<Str> = []
+    let out = ""
+    let i = 0
+    let n = source.len()
+    while i < n [
+        let start = find_code_keyword(source, i, "native")
+        if start == -1 [
+            out = out + source.slice(i, n)
+            i = n
+        ] else [
+            out = out + source.slice(i, start)
+            let j = start + 6
+            while j < n and fmt_is_blank_char(source.char_at(j)) [
+                j = j + 1
+            ]
+            if j >= n or source.char_at(j) != "{" [
+                out = out + source.slice(start, j)
+                i = j
+            ] else [
+                let be = j + 1
+                while be < n and source.char_at(be) != "}" [
+                    be = be + 1
+                ]
+                if be >= n [
+                    out = out + source.slice(start, n)
+                    i = n
+                ] else [
+                    let k = be + 1
+                    while k < n and fmt_is_blank_char(source.char_at(k)) [
+                        k = k + 1
+                    ]
+                    !!! opcjonalny import `<sciezka>` (a po nim opcjonalny blok inline)
+                    if k < n and source.char_at(k) == "<" [
+                        let gt = k
+                        while gt < n and source.char_at(gt) != ">" [
+                            gt = gt + 1
+                        ]
+                        if gt < n [
+                            k = gt + 1
+                            let k3 = k
+                            while k3 < n and (fmt_is_blank_char(source.char_at(k3)) or source.char_at(k3) == "\n" or source.char_at(k3) == "\r") [
+                                k3 = k3 + 1
+                            ]
+                            if k3 < n and source.char_at(k3) == "[" [
+                                k = k3
+                            ]
+                        ]
+                    ]
+                    let end_at = k
+                    if k < n and source.char_at(k) == "[" [
+                        let depth = 0
+                        let kk = k
+                        let closed_at = -1
+                        while kk < n and closed_at == -1 [
+                            let c = source.char_at(kk)
+                            if c == "[" [
+                                depth = depth + 1
+                            ] elif c == "]" [
+                                depth = depth - 1
+                                if depth == 0 [
+                                    closed_at = kk
+                                ]
+                            ]
+                            kk = kk + 1
+                        ]
+                        if closed_at == -1 [
+                            end_at = n
+                        ] else [
+                            end_at = closed_at + 1
+                        ]
+                    ]
+                    out = out + "__native__(" + (raws.len() as Str) + ")"
+                    raws.push(source.slice(start, end_at))
+                    i = end_at
+                ]
+            ]
+        ]
+    ]
+    end FmtNativeExtraction(out, raws)
+]
+
+!!! To samo dla blokow sandbox `$ polecenie $` [`allow_unsandboxed`] - `fmt` zamienial `$ ls -la $` na `ls - la`.
+fun fmt_extract_sandbox(source: Str) -> FmtNativeExtraction [
+    let raws: List<Str> = []
+    let out = ""
+    let i = 0
+    let n = source.len()
+    while i < n [
+        let dollar_at = sandbox_dollar_scan(source, i)
+        if dollar_at == -1 [
+            out = out + source.slice(i, n)
+            i = n
+        ] else [
+            out = out + source.slice(i, dollar_at)
+            let close_at = -1
+            let ck = dollar_at + 1
+            while ck < n and close_at == -1 [
+                if source.char_at(ck) == "$" [
+                    close_at = ck
+                ]
+                ck = ck + 1
+            ]
+            if close_at == -1 [
+                out = out + source.slice(dollar_at, n)
+                i = n
+            ] else [
+                let after = close_at + 1
+                let kw = "allow_unsandboxed"
+                let kk = after
+                while kk < n and fmt_is_blank_char(source.char_at(kk)) [
+                    kk = kk + 1
+                ]
+                if kk + kw.len() <= n and source.slice(kk, kk + kw.len()) == kw [
+                    let tail_ok = kk + kw.len() == n
+                    if not tail_ok [
+                        tail_ok = not (is_ident_char_local(source.char_at(kk + kw.len())))
+                    ]
+                    if tail_ok [
+                        after = kk + kw.len()
+                    ]
+                ]
+                out = out + "__sandbox__(" + (raws.len() as Str) + ")"
+                raws.push(source.slice(dollar_at, after))
+                i = after
+            ]
+        ]
+    ]
+    end FmtNativeExtraction(out, raws)
+]
+
 fun format_source(source: Str, filename: Str) -> Str [
+    let nat = fmt_extract_native(source.clone())
+    let sb = fmt_extract_sandbox(nat.stripped.clone())
+    let text = format_source_core(sb.stripped.clone(), source.clone(), filename.clone())
+    let si = sb.raws.len()
+    while si > 0 [
+        si = si - 1
+        text = str_replace(text, "__sandbox__(" + (si as Str) + ")", sb.raws[si].clone())
+    ]
+    let ri = nat.raws.len()
+    while ri > 0 [
+        ri = ri - 1
+        text = str_replace(text, "__native__(" + (ri as Str) + ")", nat.raws[ri].clone())
+    ]
+    end text
+]
+
+fun format_source_core(source: Str, original: Str, filename: Str) -> Str [
     let fast_direct_extraction = extract_fast_direct_blocks(source)
     let extraction = extract_direct_blocks(fast_direct_extraction.stripped_source)
     let direct_dict = direct_blocks_to_dict(extraction.blocks)
@@ -864,7 +1025,7 @@ fun format_source(source: Str, filename: Str) -> Str [
     !!! czescia AST - lexer ich nie widzi - wiec bez tego `fmt` by je skasowal. Tresc
     !!! zostaje nietknieta (razem z naglowkiem), bloki ida w oryginalnej kolejnosci na
     !!! koniec pliku.
-    let site_blocks = collect_site_blocks_raw(source)
+    let site_blocks = collect_site_blocks_raw(original)
     if site_blocks.len() > 0 [
         if text == "\n" [
             text = site_blocks + "\n"
