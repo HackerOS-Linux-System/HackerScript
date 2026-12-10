@@ -5211,7 +5211,14 @@ impl CodeGen [
         if source == "std" or source == "core" or source == "selfhost" or source == "bit" or source == "work" or source == "hlib" [
             let module = flat_module_name(source, name.clone(), version)
             if details.len() > 0 [
+                !!! NAPRAWA (import selektywny a typy) - `import <a::b>` wymienia tylko FUNKCJE, ale wnioskowane
+                !!! typy lokalnych zmiennych (`let a: Arena = arena_new(4);`) odwoluja sie do `struct`/`enum` z
+                !!! modulu. Bez nich `get <core:memory::arena> import <arena_new::...>` dawalo `error[E0425]:
+                !!! cannot find type `Arena``. Jawne importy zawsze wygrywaja z globem, a lokalne definicje z obiema
+                !!! stronami, wiec dodatkowy glob nie psuje selektywnosci nazw uzywanych w kodzie.
                 self.emit("pub use crate::" + module + "::{" + self.join_binds(details) + "};")
+                self.emit("#[allow(unused_imports, ambiguous_glob_reexports)]")
+                self.emit("pub use crate::" + module + "::*;")
             ] else [
                 self.emit("pub use crate::" + module + "::*;")
             ]
