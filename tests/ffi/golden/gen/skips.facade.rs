@@ -1,3 +1,4 @@
+// Wygenerowane przez `hackerc hlib build --ffi` - NIE EDYTUJ RECZNIE.
 #![allow(dead_code, unused_imports, unused_mut, unused_variables, non_snake_case, unused_unsafe, clippy::all)]
 use crate::*;
 use std::os::raw::c_char;
