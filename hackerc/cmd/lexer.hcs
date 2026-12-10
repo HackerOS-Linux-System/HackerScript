@@ -63,6 +63,17 @@ fun is_alnum(c: Str) -> Bool [
 !!! Lekser dopisuje do takiej nazwy `_` (loop -> loop_) - spojnie w calym
 !!! pliku, wiec program dziala bez zmian. Bloki `native {...}` sa tekstem
 !!! surowym i nie sa tu przepisywane.
+!!! Odwrotnosc przyrostka `_` z lekseru (`final_` -> `final`), tylko dla identyfikatorow, ktorych baza jest zarezerwowana.
+fun unreserve_ident(s: Str, is_ident: Bool) -> Str [
+    if not is_ident [ end s ]
+    let n = s.len()
+    if n < 2 [ end s ]
+    if s.slice(n - 1, n) != "_" [ end s ]
+    let base = s.slice(0, n - 1)
+    if is_rust_reserved(base.clone()) [ end base ]
+    end s
+]
+
 fun is_rust_reserved(w: Str) -> Bool [
     let kws = ["loop", "ref", "move", "mut", "static", "unsafe", "where",
                "yield", "dyn", "abstract", "become", "box", "do", "final",
