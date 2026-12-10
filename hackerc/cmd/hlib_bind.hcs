@@ -3,7 +3,7 @@ get <crates:zstd::0.13>
 get <crates:sha2::0.10>
 get <std:string> import <str_trim::str_starts_with::str_ends_with::str_contains::str_join>
 get <std:fs> import <list_dir_or_empty::copy_file_ok::create_dir_ok::remove_dir_all_ok>
-get <std:json> import <JsonValue::JsonEntry::json_parse>
+get <std:json> import <JsonValue::JsonEntry::json_parse::json_stringify>
 
 !!! hlib_bind.hcs - polowka IMPORTUJACA mostu C-ABI (czysty HackerScript; zastepuje dawne `hlib_bind.rs`, ktory byl
 !!! wklejany do bloku `native {Rust}` w `hlib.hcs` przez `scripts/ffi_splice.py` - tamten mechanizm juz nie istnieje).
@@ -36,6 +36,10 @@ struct HbStub [
 !!! Rozpakowuje `.hlib` (zstd + tar) do `dest_dir`. Wpisy ze sciezka absolutna albo z `..` sa POMIJANE (ochrona
 !!! przed path traversal); zwraca `false`, gdy archiwum jest nieczytelne.
 fun hbd_unpack(hlib_path: Str, dest_dir: Str) -> Bool [
+    !! HACKERC_HLIB: rozpakowanie przez CLI `hlib extract` (weryfikuje STRICT przed rozpakowaniem)
+    if ui_hlib_on() [ end hlib_emb_extract(hlib_path, dest_dir) ]
+    let cli = hlib_cli_bin()
+    if cli != "" [ end hlib_cli_ok(cli, ["extract", hlib_path, "--into", dest_dir]) ]
     let ok = false
     native {Rust} [
         match std::fs::read(&hlib_path).ok().and_then(|c| zstd::stream::decode_all(c.as_slice()).ok()) {
@@ -637,7 +641,32 @@ fun hbd_legacy_abi_type(t: Str) -> Option<Str> [
     if t == "void" [
         end some("")
     ]
+    !!! ROZBUDOWA (H# bez `--ffi`) - H# 0.9 zapisuje w `manifest.exports` typy zrodlowe jako
+    !!! `{"type": "opaque", "struct_name": "string"|"int"|"float"}` (patrz `hbd_export_type`). W C-ABI `string` to
+    !!! `char*` zakonczony zerem (-> `Str`), `int` to i64, `float` to f64. `bool` CELOWO nie jest tu mapowany:
+    !!! reprezentacja i1 nie jest stabilna miedzy edycjami H#.
+    if t == "h#:string" [
+        end some("Str")
+    ]
+    if t == "h#:int" [
+        end some("Int")
+    ]
+    if t == "h#:float" [
+        end some("Float")
+    ]
     end none()
+]
+
+!!! Nazwa typu eksportu: dla `opaque` ze `struct_name` (H# bez fasady) zwraca `h#:<struct_name>`, inaczej `type`.
+fun hbd_export_type(v: JsonValue) -> Str [
+    let ty = hbd_str(hbd_field(v.clone(), "type"), "")
+    if ty == "opaque" [
+        let sn = hbd_str(hbd_field(v.clone(), "struct_name"), "")
+        if sn != "" [
+            end "h#:" + sn
+        ]
+    ]
+    end ty
 ]
 
 !!! Szuka (rekurencyjnie) pliku `*<suffix>` w `dir`; pusty string, gdy brak.
@@ -667,6 +696,12 @@ fun hbd_legacy_import(unpacked: Str, hlib_path: Str, lib: Str, into_dir: Str) ->
     let so_src = ""
     if dir_exists(unpacked + "/native") [
         so_src = hbd_find_file(unpacked + "/native", lib + ".so")
+        !!! NAPRAWA - `h# lib build src/lib.h# -o colors.hlib` nazywa `.so` od pliku zrodlowego (`lib.so`), a nie od
+        !!! archiwum, wiec `get <hlib:colors>` nie znajdowal biblioteki. Gdy nie ma `<lib>.so`, bierzemy
+        !!! jedyny `.so` w `native/`.
+        if so_src == "" [
+            so_src = hbd_find_file(unpacked + "/native", ".so")
+        ]
     ]
     if so_src == "" [
         elog("hlib: '" + lib + "' nie ma ani artefaktu ast, ani .so dla tego hosta - nic do zaimportowania")
@@ -692,6 +727,7 @@ fun hbd_legacy_import(unpacked: Str, hlib_path: Str, lib: Str, into_dir: Str) ->
         ]
     ]
     let region_body = ""
+    let wrappers = ""
     let skipped: List<Str> = []
     let ei = 0
     while ei < exports.len() [
@@ -709,15 +745,17 @@ fun hbd_legacy_import(unpacked: Str, hlib_path: Str, lib: Str, into_dir: Str) ->
             continue
         ]
         let hps: List<Str> = []
+        let ptypes: List<Str> = []
         let param_ok = true
         let ps = hbd_arr(hbd_field(exp.clone(), "params"))
         let pi = 0
         while pi < ps.len() [
-            let pty = hbd_str(hbd_field(ps[pi].clone(), "type"), "")
+            let pty = hbd_export_type(ps[pi].clone())
             match hbd_legacy_abi_type(pty) [
                 Some(ht) -> [
                     if ht != "" [
                         hps.push("p" + pi + ": " + ht)
+                        ptypes.push(ht.clone())
                     ] else [
                         param_ok = false
                     ]
@@ -735,14 +773,16 @@ fun hbd_legacy_import(unpacked: Str, hlib_path: Str, lib: Str, into_dir: Str) ->
         let ret_ty = "void"
         match hbd_field(exp.clone(), "returns") [
             Some(rv) -> [
-                ret_ty = hbd_str(hbd_field(rv, "type"), "void")
+                ret_ty = hbd_export_type(rv)
             ]
             None -> [
             ]
         ]
         let ret_clause = ""
+        let ret_hs = ""
         match hbd_legacy_abi_type(ret_ty.clone()) [
             Some(rt) -> [
+                ret_hs = rt.clone()
                 if rt != "" [
                     ret_clause = " -> " + rt
                 ]
@@ -752,7 +792,100 @@ fun hbd_legacy_import(unpacked: Str, hlib_path: Str, lib: Str, into_dir: Str) ->
                 continue
             ]
         ]
-        region_body = region_body + "    fun " + name + "(" + str_join(hps, ", ") + ")" + ret_clause + "\n"
+        !!! NAPRAWA (segfault) - `region [ fun f(p0: Str) -> Str ]` emituje `extern "C" { fn f(p0: String) -> String; }`,
+        !!! a po stronie C `string` z H# to `char*` zakonczony zerem. Przekazanie Rustowego `String` (ptr/cap/len) tam,
+        !!! gdzie biblioteka czeka na `char*`, konczylo sie SIGSEGV przy pierwszym wywolaniu. Funkcje ze `Str` w
+        !!! parametrach/wyniku dostaja wiec wrapper z konwersja `CString`/`CStr` (jak sciezka fasady, patrz
+        !!! hks_bind_stub), a surowa deklaracja `extern` siedzi WEWNATRZ bloku natywnego pod `#[link_name]`, zeby nie
+        !!! zderzyc sie nazwa z wrapperem. Funkcje tylko-Int/Float zostaja w `region` bez zmian.
+        let has_str = ret_hs == "Str"
+        let wi = 0
+        while wi < ptypes.len() [
+            if ptypes[wi] == "Str" [
+                has_str = true
+            ]
+            wi = wi + 1
+        ]
+        if not has_str [
+            region_body = region_body + "    fun " + name + "(" + str_join(hps, ", ") + ")" + ret_clause + "\n"
+        ] else [
+            let w_params: List<Str> = []
+            let raw_params: List<Str> = []
+            let pre = ""
+            let call_args: List<Str> = []
+            let wj = 0
+            while wj < ptypes.len() [
+                let pt = ptypes[wj].clone()
+                if pt == "Str" [
+                    w_params.push("a" + wj + ": Str")
+                    raw_params.push("p" + wj + ": *const std::os::raw::c_char")
+                    pre = pre + "        let c" + wj + " = std::ffi::CString::new(a" + wj + ".to_string()).unwrap_or_default();\n"
+                    call_args.push("c" + wj + ".as_ptr()")
+                ] elif pt == "Float" [
+                    w_params.push("a" + wj + ": Float")
+                    raw_params.push("p" + wj + ": f64")
+                    call_args.push("a" + wj)
+                ] elif pt == "Bool" [
+                    w_params.push("a" + wj + ": Bool")
+                    raw_params.push("p" + wj + ": bool")
+                    call_args.push("a" + wj)
+                ] else [
+                    w_params.push("a" + wj + ": Int")
+                    raw_params.push("p" + wj + ": i64")
+                    call_args.push("a" + wj)
+                ]
+                wj = wj + 1
+            ]
+            let raw_ret = ""
+            let w_ret = ""
+            if ret_hs == "Str" [
+                raw_ret = " -> *const std::os::raw::c_char"
+                w_ret = " -> Str"
+            ] elif ret_hs == "Float" [
+                raw_ret = " -> f64"
+                w_ret = " -> Float"
+            ] elif ret_hs == "Bool" [
+                raw_ret = " -> bool"
+                w_ret = " -> Bool"
+            ] elif ret_hs == "Int" [
+                raw_ret = " -> i64"
+                w_ret = " -> Int"
+            ]
+            let w = "\npub fun " + name + "(" + str_join(w_params, ", ") + ")" + w_ret + " [\n"
+            if ret_hs == "Str" [
+                w = w + "    let rv = \"\"\n"
+            ] elif ret_hs == "Float" [
+                w = w + "    let rv = 0.0\n"
+            ] elif ret_hs == "Bool" [
+                w = w + "    let rv = false\n"
+            ] elif ret_hs == "Int" [
+                w = w + "    let rv = 0\n"
+            ]
+            w = w + "    native {Rust} [\n"
+            w = w + "        #[link(name = \"" + lib + "\")]\n"
+            w = w + "        extern \"C\" {\n"
+            w = w + "            #[link_name = \"" + name + "\"]\n"
+            w = w + "            fn hks_legacy_raw(" + str_join(raw_params, ", ") + ")" + raw_ret + ";\n"
+            w = w + "        }\n"
+            w = w + pre
+            let call = "unsafe { hks_legacy_raw(" + str_join(call_args, ", ") + ") }"
+            if ret_hs == "Str" [
+                w = w + "        let p = " + call + ";\n"
+                w = w + "        rv = if p.is_null() { String::new() } else { unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned() };\n"
+            ] elif ret_hs == "" [
+                w = w + "        " + call + ";\n"
+            ] else [
+                w = w + "        rv = " + call + ";\n"
+            ]
+            w = w + "    ]\n"
+            if ret_hs != "" [
+                w = w + "    end rv\n"
+            ] else [
+                w = w + "    end\n"
+            ]
+            w = w + "]\n"
+            wrappers = wrappers + w
+        ]
     ]
     if region_body == "" [
         region_body = "    !! Brak eksportow mozliwych do zwiazania automatycznie - patrz komentarz na koncu pliku.\n"
@@ -766,7 +899,7 @@ fun hbd_legacy_import(unpacked: Str, hlib_path: Str, lib: Str, into_dir: Str) ->
             si = si + 1
         ]
     ]
-    let stub = "!!! auto-wygenerowane przez hlib_extract_for_import z " + hlib_path + " - nie edytuj recznie\nget <extern:" + so_dest + "> use <dynamic>\nregion [\n" + region_body + "]\n" + skip_comment
+    let stub = "!!! auto-wygenerowane przez hlib_extract_for_import z " + hlib_path + " - nie edytuj recznie\nget <extern:" + so_dest + "> use <dynamic>\nregion [\n" + region_body + "]\n" + wrappers + skip_comment
     let dest = into_dir + "/" + lib + "_hlib_bind.hcs"
     match write_file(dest.clone(), stub) [
         Ok(_w) -> [
@@ -774,6 +907,81 @@ fun hbd_legacy_import(unpacked: Str, hlib_path: Str, lib: Str, into_dir: Str) ->
         ]
         Err(_e2) -> [
             end ""
+        ]
+    ]
+]
+
+
+!!! NAPRAWA (kolizje nazw) - biblioteka H# zbudowana `h# lib build --ffi` eksportuje WSZYSTKIE `pub fn` programu, razem z
+!!! zaleznosciami i calym `std` H# (hs_ui: 937 symboli, m.in. `str_split`, `str_join`, `lines`). Stub `get <hlib:..>`
+!!! wrzucal je do globalnej tablicy sygnatur projektu i NADPISYWAL funkcje HackerScript o tych samych nazwach
+!!! (`let parts: Arr_string = str_split(..)` -> 63 bledy kompilacji w samym hackerc). Gdy uzytkownik poda liste
+!!! `get <hlib:nazwa> import <a::b::c>`, stub dostaje TYLKO te symbole: zawezamy `manifest.exports` w rozpakowanym
+!!! archiwum przed generowaniem stubu. Pusta lista = bez zawezania (stare zachowanie).
+fun hbd_name_in(names: List<Str>, name: Str) -> Bool [
+    let i = 0
+    while i < names.len() [
+        if names[i] == name [
+            end true
+        ]
+        i = i + 1
+    ]
+    end false
+]
+
+fun hbd_restrict_exports(unpacked: Str, only: List<Str>) -> Bool [
+    if only.len() == 0 [
+        end true
+    ]
+    let mpath = unpacked + "/manifest.json"
+    match read_file(mpath.clone()) [
+        Ok(text) -> [
+            match json_parse(text) [
+                Ok(root) -> [
+                    match root [
+                        JsonObject(entries) -> [
+                            let out: List<JsonEntry> = []
+                            let i = 0
+                            while i < entries.len() [
+                                let e = entries[i].clone()
+                                if e.key == "exports" [
+                                    let kept: List<JsonValue> = []
+                                    let xs = hbd_arr(some(e.value.clone()))
+                                    let j = 0
+                                    while j < xs.len() [
+                                        let nm = hbd_str(hbd_field(xs[j].clone(), "name"), "")
+                                        if hbd_name_in(only.clone(), nm) [
+                                            kept.push(xs[j].clone())
+                                        ]
+                                        j = j + 1
+                                    ]
+                                    out.push(JsonEntry(e.key.clone(), JsonArray(kept)))
+                                ] else [
+                                    out.push(e)
+                                ]
+                                i = i + 1
+                            ]
+                            match write_file(mpath, json_stringify(JsonObject(out))) [
+                                Ok(_x) -> [
+                                    end true
+                                ]
+                                Err(_e) -> [
+                                    end false
+                                ]
+                            ]
+                        ]
+                        _ -> [
+                            end false
+                        ]
+                    ]
+                ]
+                Err(_e) -> [
+                    end false
+                ]
+            ]
+        ]
+        Err(_e) -> [
+            end false
         ]
     ]
 ]
