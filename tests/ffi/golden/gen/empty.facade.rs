@@ -1,3 +1,4 @@
+// Wygenerowane przez `hackerc hlib build --ffi` - NIE EDYTUJ RECZNIE.
 #![allow(dead_code, unused_imports, unused_mut, unused_variables, non_snake_case, unused_unsafe, clippy::all)]
 use crate::*;
 use std::os::raw::c_char;
@@ -32,3 +33,4 @@ trait HksOwn<T> { fn hks_own(&self) -> T; }
 impl<T: Clone> HksOwn<T> for T { fn hks_own(&self) -> T { self.clone() } }
 impl<T: Clone> HksOwn<T> for std::boxed::Box<T> { fn hks_own(&self) -> T { (**self).clone() } }
 impl<T: Clone> HksOwn<Option<T>> for Option<std::boxed::Box<T>> { fn hks_own(&self) -> Option<T> { self.as_ref().map(|b| (**b).clone()) } }
+
