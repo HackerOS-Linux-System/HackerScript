@@ -7,6 +7,7 @@ get <crates:rand::0.8>
 get <crates:serde_json::1.0>
 get <std:fs> import <copy_file_ok::create_dir_ok::remove_dir_all_ok>
 include <hlib_bind>
+include <hlib_cli>
 
 !!! Wynik `hlib_build` - parytet z tym co CLI (`hackerc build --hlib`)
 !!! pokazuje uzytkownikowi.
@@ -235,6 +236,8 @@ fun hlib_build_ex(source_hcs_path: Str, so_path: Str, out_hlib_path: Str, lib_na
 !!! wpisania do trust-store'u konsumentow (parytet z `h# lib keygen` /
 !!! `hl hlib keygen`).
 fun hlib_keygen(out_secret_path: Str) -> Str [
+    let cli = hlib_cli_bin()
+    if cli != "" [ end hlib_cli_keygen(cli, out_secret_path) ]
     let pubkey_hex = ""
     native {Rust} [
         use rand::rngs::OsRng;
@@ -261,6 +264,9 @@ fun hlib_keygen(out_secret_path: Str) -> Str [
 !!! go dalej rozebrac w HackerScript) - uzywane przez `hackerc hlib
 !!! inspect`. Zwraca `""` przy bledzie (szczegoly na stderr).
 fun hlib_read_manifest(hlib_path: Str) -> Str [
+    if ui_hlib_on() [ end hlib_emb_manifest(hlib_path) ]
+    let cli = hlib_cli_bin()
+    if cli != "" [ end hlib_cli_out(cli, ["manifest", hlib_path]) ]
     let manifest_json = ""
     native {Rust} [
         match std::fs::read(&hlib_path) {
@@ -294,6 +300,9 @@ fun hlib_read_manifest(hlib_path: Str) -> Str [
 !!! publicznego. Zwraca `true` tylko gdy wszystkie zadane sprawdzenia
 !!! przejda; szczegoly bledu na stderr.
 fun hlib_verify(hlib_path: Str, pubkey_hex: Str) -> Bool [
+    if ui_hlib_on() [ end hlib_emb_verify(hlib_path, pubkey_hex) ]
+    let cli = hlib_cli_bin()
+    if cli != "" [ end hlib_cli_verify(cli, hlib_path, pubkey_hex) ]
     let all_ok = false
     native {Rust} [
         use sha2::{Digest, Sha256};
@@ -389,6 +398,12 @@ fun hlib_verify(hlib_path: Str, pubkey_hex: Str) -> Bool [
 !!!     kompilator, nie przez niego
 !!!   - `""` jesli zadne z powyzszych (blad na stderr)
 fun hlib_extract_for_import(hlib_path: Str, lib_name: Str, into_dir: Str) -> Str [
+    end hlib_extract_for_import_only(hlib_path, lib_name, into_dir, [])
+]
+
+!!! Jak `hlib_extract_for_import`, ale `only` (lista z `get <hlib:nazwa> import <a::b>`) zaweza stub do wymienionych
+!!! symboli - patrz `hbd_restrict_exports` (kolizje nazw z `std`/kodem uzytkownika). Pusta lista = wszystko.
+fun hlib_extract_for_import_only(hlib_path: Str, lib_name: Str, into_dir: Str, only: List<Str>) -> Str [
     let _mk = create_dir_ok(into_dir.clone())
     !! archiwum jest rozpakowywane do katalogu tymczasowego (`hbd_unpack` pomija wpisy z `..`/sciezka absolutna)
     let tmp = into_dir + "/.unpack-" + lib_name
@@ -407,6 +422,7 @@ fun hlib_extract_for_import(hlib_path: Str, lib_name: Str, into_dir: Str) -> Str
     ] else [
         !! fasada C-ABI (biblioteka H# zbudowana `h# lib build --ffi`, patrz docs/HLIB_FORMAT.md sekcja 11):
         !! typowany stub zamiast surowego wiazania .so
+        let _restricted = hbd_restrict_exports(tmp.clone(), only.clone())
         result_path = hks_bind_import(tmp.clone(), hlib_path.clone(), lib_name.clone(), into_dir.clone(), hks_bind_target())
         if result_path == "" [
             !! ROZBUDOWA (docs/ROADMAP.md sekcja 3 - "integracja .hlib z bit install"): brak artefaktu `ast` i
