@@ -470,6 +470,26 @@ fun find_hlib_file_path(name: Str, version: Option<Str>, base_dir: Str, bit_root
         d = path_parent(d)
     ]
 
+    !! NAPRAWA: `bit` ustawia $BIT_LIBS na katalog GLOBALNY, wiec `find_bit_cache_root` zwraca tylko jeden korzen i
+    !! zaleznosci projektu (`<projekt>/cache/libs/<name>` - np. `path =>`, git, rejestr) nigdy nie byly szukane, a
+    !! `get <hlib:name>` zgłaszalo "nie znaleziono .hlib". Dodatkowo: cache/libs w gore drzewa i ~/.hackeros/libs.
+    let d2 = to_absolute_dir(base_dir)
+    let prev_d2 = "\0no-such-dir"
+    while d2 != prev_d2 [
+        let cl = path_join_safe(d2.clone(), "cache/libs")
+        if dir_exists(cl.clone()) [
+            dirs.push(bit_lib_dir(cl.clone(), name.clone()))
+            dirs.push(bit_lib_dir(cl, name.clone()) + "/dist")
+        ]
+        prev_d2 = d2.clone()
+        d2 = path_parent(d2)
+    ]
+    let home2 = env_var_or("HOME", "")
+    if home2 != "" [
+        dirs.push(bit_lib_dir(home2.clone() + "/.hackeros/libs", name.clone()))
+        dirs.push(bit_lib_dir(home2 + "/.hackeros/libs", name.clone()) + "/dist")
+    ]
+
     match libs_root.clone() [
         Some(lr) -> [ dirs.push(lr + "/hlib") ]
         None -> [ ]
@@ -987,7 +1007,7 @@ impl Discovery [
                             match hlib_path [
                                 Some(hp) -> [
                                     let extract_dir = path_join_safe(path_parent(hp.clone()), ".hlib-extracted/" + iname.clone())
-                                    let bound_file = hlib_extract_for_import(hp.clone(), iname.clone(), extract_dir)
+                                    let bound_file = hlib_extract_for_import_only(hp.clone(), iname.clone(), extract_dir, idetails.clone())
                                     if bound_file == "" [
                                         self.warnings.push("get <hlib:" + iname.clone() + "> -> " + hp.clone() + " nie ma ani artefaktu `ast`, ani `.so` dla tego hosta - nic do zaimportowania")
                                     ] else [
