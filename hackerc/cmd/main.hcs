@@ -2,6 +2,7 @@ include <lexer>
 include <ast_nodes>
 include <parser>
 include <typecheck>
+include <ui_backend>
 include <diagnostics>
 include <formatter>
 include <transpiler>
@@ -115,7 +116,7 @@ fun cmd_check(src_path: Str) -> Int [
             if errors > 0 [
                 end 1
             ]
-            log(c_bold_green("hackerc check:") + " " + src_path + " OK (" + (diags.len() as Str) + " warning(ow))")
+            log(ui_ok_tag("hackerc check:") + " " + src_path + " OK (" + (diags.len() as Str) + " warning(ow))")
             end 0
         ]
         Err(e) -> [
@@ -147,7 +148,7 @@ fun cmd_kotlin(src_path: Str, out_path: Str) -> Int [
                     ]
                     match write_file(dest.clone(), kt) [
                         Ok(_w) -> [
-                            log(c_bold_green("hackerc kotlin:") + " " + dest)
+                            log(ui_ok_tag("hackerc kotlin:") + " " + dest)
                             end 0
                         ]
                         Err(e) -> [
@@ -422,7 +423,7 @@ fun cmd_js(src_path: Str, out_path: Str, site: Bool) -> Int [
     ]
     let site_css = str_join(loader.css.clone(), "\n")
     if site_css.len() > 0 [
-        elog(c_bold_yellow("hackerc:") + " bloki `style { ... }` dzialaja tylko w `use <mode:website>` - pominieto")
+        elog(ui_warn_tag("hackerc:") + " bloki `style { ... }` dzialaja tylko w `use <mode:website>` - pominieto")
     ]
     match transpile_js_native(Program(body, [], [], []), false, loader.native_blocks.clone(), loader.native_engines.clone()) [
         Err(msgs) -> [
@@ -438,7 +439,7 @@ fun cmd_js(src_path: Str, out_path: Str, site: Bool) -> Int [
             ]
             match write_file(dest.clone(), js) [
                 Ok(_w) -> [
-                    log(c_bold_green("hackerc js:") + " " + dest + "  (uruchom: node " + dest + ")")
+                    log(ui_ok_tag("hackerc js:") + " " + dest + "  (uruchom: node " + dest + ")")
                     end 0
                 ]
                 Err(e) -> [
@@ -496,13 +497,13 @@ fun site_prerender(dir: Str, html_name: Str, js_name: Str, base: Str, script_src
     let out = run_command_combined("node", [script_path.clone(), dir.clone(), html_name, js_name, base, script_src])
     remove_file(script_path)
     if str_contains_substring(out.clone(), "NOJSDOM") [
-        elog(c_bold_yellow("hackerc website --ssr:") + " brak modulu jsdom - prerendering pominiety (zainstaluj: npm i -g jsdom)")
+        elog(ui_warn_tag("hackerc website --ssr:") + " brak modulu jsdom - prerendering pominiety (zainstaluj: npm i -g jsdom)")
         end
     ]
     if str_contains_substring(out.clone(), "OK ") [
-        log(c_bold_cyan("hackerc website:") + " SSR (prerendering) wykonany: " + out)
+        log(ui_info_tag("hackerc website:") + " SSR (prerendering) wykonany: " + out)
     ] else [
-        elog(c_bold_yellow("hackerc website --ssr:") + " prerendering nie powiodl sie (Node dostepny?): " + out)
+        elog(ui_warn_tag("hackerc website --ssr:") + " prerendering nie powiodl sie (Node dostepny?): " + out)
     ]
 ]
 
@@ -570,17 +571,17 @@ fun site_build_one(src_path: Str, dir: Str, html_name: Str, js_name: Str, opts: 
                 let wc = site_class_warnings(vsrc.clone(), site_css.clone(), vp.clone())
                 let wi = 0
                 while wi < ws.len() [
-                    elog(c_bold_yellow("hackerc:") + " " + ws[wi].clone())
+                    elog(ui_warn_tag("hackerc:") + " " + ws[wi].clone())
                     wi = wi + 1
                 ]
                 wi = 0
                 while wi < wb.len() [
-                    elog(c_bold_yellow("hackerc:") + " " + wb[wi].clone())
+                    elog(ui_warn_tag("hackerc:") + " " + wb[wi].clone())
                     wi = wi + 1
                 ]
                 wi = 0
                 while wi < wc.len() [
-                    elog(c_bold_yellow("hackerc:") + " " + wc[wi].clone())
+                    elog(ui_warn_tag("hackerc:") + " " + wc[wi].clone())
                     wi = wi + 1
                 ]
             ]
@@ -633,7 +634,7 @@ fun site_build_one(src_path: Str, dir: Str, html_name: Str, js_name: Str, opts: 
             if str_contains_substring(js.clone(), "route_mode(\"history\")") [
                 match write_file(dir + "/404.html", site_404_html(site_trim_base(opts.base.clone()))) [
                     Ok(_w3) -> [
-                        log(c_bold_cyan("hackerc website:") + " tryb history -> " + dir + "/404.html (fallback dla GitHub Pages; ustaw --base, gdy strona nie jest w korzeniu domeny)")
+                        log(ui_info_tag("hackerc website:") + " tryb history -> " + dir + "/404.html (fallback dla GitHub Pages; ustaw --base, gdy strona nie jest w korzeniu domeny)")
                     ]
                     Err(e3) -> [
                         elog(c_red("hackerc:") + " " + dir + "/404.html: " + e3)
@@ -683,7 +684,7 @@ fun site_build_all(srcs: List<Str>, out_path: Str, opts: SiteOpts) -> Int [
         if dir_exists(opts.assets.clone()) [
             copied = copied + site_copy_tree(opts.assets.clone(), dir.clone() + "/" + js_stem(opts.assets.clone()))
         ] else [
-            elog(c_bold_yellow("hackerc:") + " --assets: brak katalogu " + opts.assets)
+            elog(ui_warn_tag("hackerc:") + " --assets: brak katalogu " + opts.assets)
         ]
     ]
     if opts.dev [
@@ -700,7 +701,7 @@ fun site_build_all(srcs: List<Str>, out_path: Str, opts: SiteOpts) -> Int [
     if copied > 0 [
         note = " + " + (copied as Str) + " plik(ow) assetow"
     ]
-    log(c_bold_green("hackerc website:") + " " + dir + "/index.html" + note + "  (otworz w przegladarce)")
+    log(ui_ok_tag("hackerc website:") + " " + dir + "/index.html" + note + "  (otworz w przegladarce)")
     end 0
 ]
 
@@ -733,7 +734,7 @@ fun site_sources_text(srcs: List<Str>) -> Str [
 fun site_watch(srcs: List<Str>, out_path: Str, opts: SiteOpts) -> Int [
     let dev_opts = SiteOpts(opts.minify, true, true, opts.base.clone(), opts.has_base, opts.assets.clone(), opts.ssr)
     let dir = site_out_dir(srcs.clone(), out_path.clone())
-    log(c_bold_cyan("hackerc website:") + " --watch (Ctrl+C konczy). Serwer: python3 -m http.server -d " + dir)
+    log(ui_info_tag("hackerc website:") + " --watch (Ctrl+C konczy). Serwer: python3 -m http.server -d " + dir)
     let last = ""
     let running = true
     while running [
@@ -742,7 +743,7 @@ fun site_watch(srcs: List<Str>, out_path: Str, opts: SiteOpts) -> Int [
             last = cur
             let rc = site_build_all(srcs.clone(), out_path.clone(), dev_opts)
             if rc != 0 [
-                elog(c_bold_yellow("hackerc website:") + " blad budowania - czekam na zmiane pliku")
+                elog(ui_warn_tag("hackerc website:") + " blad budowania - czekam na zmiane pliku")
             ]
         ]
         let slept = run_command("sleep", ["0.5"])
@@ -784,7 +785,7 @@ fun cmd_lint(src_path: Str) -> Int [
                 i = i + 1
             ]
             if warnings.len() == 0 [
-                log(c_bold_green("hackerc lint:") + " " + src_path + " - brak uwag")
+                log(ui_ok_tag("hackerc lint:") + " " + src_path + " - brak uwag")
                 end 0
             ]
             log(render_many(source, src_path, warnings))
@@ -938,11 +939,11 @@ fun cmd_build(src_path: Str, out_dir: Str, crate_name: Str, libs_root: Option<St
             let wi = 0
             let wn = result.warnings.len()
             while wi < wn [
-                log(c_bold_yellow("hackerc build: uwaga:") + " " + result.warnings[wi])
+                log(ui_warn_tag("hackerc build: uwaga:") + " " + result.warnings[wi])
                 wi = wi + 1
             ]
 
-            log(c_bold_green("hackerc build:") + " crate gotowy w " + c_bold_cyan(result.crate_dir) + " (uruchom `cargo build --release` tam)")
+            log(ui_ok_tag("hackerc build:") + " crate gotowy w " + c_bold_cyan(result.crate_dir) + " (uruchom `cargo build --release` tam)")
             log(c_gray("  -> ") + result.main_rs_path)
             let mi = 0
             let mn = result.module_files.len()
@@ -951,13 +952,13 @@ fun cmd_build(src_path: Str, out_dir: Str, crate_name: Str, libs_root: Option<St
                 mi = mi + 1
             ]
             if result.needs_pyo3 [
-                log(c_bold_cyan("hackerc build:") + " wykryto direct[ ... ] -> Cargo.toml zawiera zaleznosc pyo3 (auto-initialize)")
+                log(ui_info_tag("hackerc build:") + " wykryto direct[ ... ] -> Cargo.toml zawiera zaleznosc pyo3 (auto-initialize)")
             ]
             if result.needs_native_js [
-                log(c_bold_cyan("hackerc build:") + " wykryto blok inline JavaScript (native) -> Cargo.toml zawiera zaleznosc rquickjs")
+                log(ui_info_tag("hackerc build:") + " wykryto blok inline JavaScript (native) -> Cargo.toml zawiera zaleznosc rquickjs")
             ]
             if result.needs_sandbox [
-                log(c_bold_cyan("hackerc build:") + " wykryto $ ... $ (Zero-Cost Sandbox) -> Cargo.toml zawiera zaleznosc libc")
+                log(ui_info_tag("hackerc build:") + " wykryto $ ... $ (Zero-Cost Sandbox) -> Cargo.toml zawiera zaleznosc libc")
             ]
             !! 0.6 - inline `native {C++}`: sprawdz kompilator C++ OD RAZU (czytelny
             !! blad zamiast surowego bledu `cc` w srodku `cargo build`). Pominiecie
@@ -975,7 +976,7 @@ fun cmd_build(src_path: Str, out_dir: Str, crate_name: Str, libs_root: Option<St
                 if skip_cxx == false [
                     match find_cpp_compiler() [
                         Some(cxx) -> [
-                            log(c_bold_cyan("hackerc build:") + " kompilator C++ dla native {C++}: " + cxx)
+                            log(ui_info_tag("hackerc build:") + " kompilator C++ dla native {C++}: " + cxx)
                         ]
                         None -> [
                             elog(c_red("hackerc:") + " " + src_path + ": blok native {C++} wymaga kompilatora C++ (c++, g++ lub clang++ w PATH, zmienna CXX albo cl.exe na Windows), a zadnego nie znaleziono. Zainstaluj kompilator albo usun blok native {C++}. (Pominiecie sprawdzenia: HKS_SKIP_CXX_CHECK=1.)")
@@ -985,20 +986,20 @@ fun cmd_build(src_path: Str, out_dir: Str, crate_name: Str, libs_root: Option<St
                 ]
             ]
             if result.needs_hot_reload [
-                log(c_bold_cyan("hackerc build:") + " wykryto @hot_reload -> utworzono " + out_dir + "/hotlib/ (zbuduj osobno: cargo build --release --manifest-path " + out_dir + "/hotlib/Cargo.toml), ustaw HKS_HOT_OUT_DIR=" + out_dir + " przed uruchomieniem")
+                log(ui_info_tag("hackerc build:") + " wykryto @hot_reload -> utworzono " + out_dir + "/hotlib/ (zbuduj osobno: cargo build --release --manifest-path " + out_dir + "/hotlib/Cargo.toml), ustaw HKS_HOT_OUT_DIR=" + out_dir + " przed uruchomieniem")
             ]
             if result.needs_native_cpp [
-                log(c_bold_cyan("hackerc build:") + " wykryto blok kompilowanego build-time C++ (native) -> Cargo.toml zawiera zaleznosc budujaca 'cc' ([build-dependencies])")
+                log(ui_info_tag("hackerc build:") + " wykryto blok kompilowanego build-time C++ (native) -> Cargo.toml zawiera zaleznosc budujaca 'cc' ([build-dependencies])")
             ]
             match result.extern_links_path [
                 Some(lp) -> [
-                    log(c_bold_cyan("hackerc build:") + " wykryto get <extern:...>/get <c:...>/get <cpp:...> -> zapisano " + lp + " (przeczyta 'bit build', patrz build_wire_extern_dependencies)")
+                    log(ui_info_tag("hackerc build:") + " wykryto get <extern:...>/get <c:...>/get <cpp:...> -> zapisano " + lp + " (przeczyta 'bit build', patrz build_wire_extern_dependencies)")
                 ]
                 None -> [
                 ]
             ]
             if result.crates_deps_names.len() > 0 [
-                log(c_bold_cyan("hackerc build:") + " zaleznosci Cargo z get<crates:...>: " + join_str_list(result.crates_deps_names, ", "))
+                log(ui_info_tag("hackerc build:") + " zaleznosci Cargo z get<crates:...>: " + join_str_list(result.crates_deps_names, ", "))
             ]
             end 0
         ]
@@ -1127,7 +1128,7 @@ fun cmd_hlib(argv: List<Str>) -> Int [
         ]
         let result = hlib_build(src, "", out_hlib, lib_name, lib_version, sign_key_path)
         if result.ok [
-            log(c_bold_green("hackerc hlib build:") + " " + result.message)
+            log(ui_ok_tag("hackerc hlib build:") + " " + result.message)
             end 0
         ] else [
             elog(c_red("hackerc hlib build:") + " " + result.message)
@@ -1161,7 +1162,7 @@ fun cmd_hlib(argv: List<Str>) -> Int [
             None -> [ ]
         ]
         if hlib_verify(path, pubkey) [
-            log(c_bold_green("hackerc hlib verify:") + " OK")
+            log(ui_ok_tag("hackerc hlib verify:") + " OK")
             end 0
         ] else [
             elog(c_red("hackerc hlib verify:") + " weryfikacja nie powiodla sie")
@@ -1180,7 +1181,7 @@ fun cmd_hlib(argv: List<Str>) -> Int [
             elog(c_red("hackerc hlib keygen:") + " nie udalo sie wygenerowac klucza")
             end 1
         ]
-        log(c_bold_green("hackerc hlib keygen:") + " klucz prywatny zapisany do " + out + " (nie udostepniaj go!)")
+        log(ui_ok_tag("hackerc hlib keygen:") + " klucz prywatny zapisany do " + out + " (nie udostepniaj go!)")
         log("  klucz publiczny: " + pubkey)
         end 0
     ]
@@ -1253,7 +1254,7 @@ fun cmd_fmt(src_path: Str, dest_path: Str, check_only: Bool) -> Int [
                     elog(c_bold_red("hackerc fmt --check:") + " " + src_path + " NIE jest sformatowany")
                     end 1
                 ]
-                log(c_bold_green("hackerc fmt --check:") + " " + src_path + " OK")
+                log(ui_ok_tag("hackerc fmt --check:") + " " + src_path + " OK")
                 end 0
             ]
             let dest = src_path.clone()
@@ -1262,7 +1263,7 @@ fun cmd_fmt(src_path: Str, dest_path: Str, check_only: Bool) -> Int [
             ]
             match write_file(dest.clone(), formatted) [
                 Ok(_v) -> [
-                    log(c_bold_green("hackerc fmt:") + " sformatowano " + dest)
+                    log(ui_ok_tag("hackerc fmt:") + " sformatowano " + dest)
                     end 0
                 ]
                 Err(e) -> [
@@ -1319,31 +1320,45 @@ fun cmd_transpile_legacy(src_path: Str, out_path: Str) -> Int [
 !!! sobie NIE odczytuje linii polecen.
 !!! Wypisuje banner `usage`/`--help` - parytet z
 !!! `build_parser().print_help()` (Python, argparse).
+fun usage_cmd(name: Str, desc: Str) [
+    let pad: Str = "                    "
+    let w: Int = name.len()
+    let gap: Str = " "
+    if w < 20 [
+        gap = pad.slice(0, 20 - w)
+    ]
+    log("    " + ui_cmd(name) + gap + desc)
+]
+
+fun usage_sub(line: Str) [
+    log("      " + ui_code(line))
+]
+
 fun print_usage() [
-    log("usage: hackerc [-h] [--version] {check,lint,build,fmt,lsp,hlib,emit-module} ...")
+    log(ui_title("usage:") + " hackerc " + ui_muted("[-h] [--version]") + " {check,lint,build,fmt,lsp,hlib,emit-module} ...")
     log("")
-    log("Transpilator HackerScript -> Rust")
+    log(ui_title("Transpilator HackerScript -> Rust"))
     log("")
-    log("positional arguments:")
+    log(ui_title("positional arguments:"))
     log("  {check,lint,build,fmt,lsp,hlib,emit-module}")
-    log("    check               typecheck bez generowania kodu")
-    log("    lint                tylko warningi (podzbior 'check')")
-    log("    build               pelny crate Rust (Cargo.toml + src/) [--version-map w1=p1;w2=p2 - patrz docs/MULTI_VERSION.md]")
-    log("    fmt                 formatuje kod .hcs")
-    log("    lsp                 Language Server (LSP) po stdio - patrz docs/LSP.md (Etap 2a: diagnostyka)")
-    log("    hlib                buduj/sprawdzaj archiwa .hlib (HackerOS Lib) - patrz hlib.hcs")
-    log("      hlib build <plik.hcs> [-o wyjscie.hlib] [--lib-version W] [--sign klucz] [--ffi [--ffi-target TRIPLE] [--ffi-inst f<Int>,T<Str>] [--ffi-api f,g] [--ffi-keep]]")
-    log("      hlib inspect <plik.hlib>")
-    log("      hlib verify <plik.hlib> [--pubkey HEX]")
-    log("      hlib keygen [-o klucz.key]")
-    log("    js                  hackerc js <plik.hcs> [-o wynik.js] - JavaScript (use <lang:javascript>)")
-    log("    website             hackerc website <a.hcs> [b.hcs ...] [-o katalog] [--minify] [--dev] [--watch] [--ssr] [--base /sciezka] [--assets katalog] - strona (use <mode:website>), docs/WEBSITE.md")
-    log("    emit-module         transpiluje JEDEN plik do JEDNEGO modulu .rs, bez wiedzy o reszcie projektu - uzywane WEWNETRZNIE przez `bit build` przy `using <inna-wersja>`, patrz docs/MULTI_VERSION.md")
-    log("      emit-module <plik.hcs> -o <plik.rs> --module-name <nazwa>")
+    usage_cmd("check", "typecheck bez generowania kodu")
+    usage_cmd("lint", "tylko warningi (podzbior 'check')")
+    usage_cmd("build", "pelny crate Rust (Cargo.toml + src/) [--version-map w1=p1;w2=p2 - patrz docs/MULTI_VERSION.md]")
+    usage_cmd("fmt", "formatuje kod .hcs")
+    usage_cmd("lsp", "Language Server (LSP) po stdio - patrz docs/LSP.md (Etap 2a: diagnostyka)")
+    usage_cmd("hlib", "buduj/sprawdzaj archiwa .hlib (HackerOS Lib) - patrz hlib.hcs")
+    usage_sub("hlib build <plik.hcs> [-o wyjscie.hlib] [--lib-version W] [--sign klucz] [--ffi [--ffi-target TRIPLE] [--ffi-inst f<Int>,T<Str>] [--ffi-api f,g] [--ffi-keep]]")
+    usage_sub("hlib inspect <plik.hlib>")
+    usage_sub("hlib verify <plik.hlib> [--pubkey HEX]")
+    usage_sub("hlib keygen [-o klucz.key]")
+    usage_cmd("js", "hackerc js <plik.hcs> [-o wynik.js] - JavaScript (use <lang:javascript>)")
+    usage_cmd("website", "hackerc website <a.hcs> [b.hcs ...] [-o katalog] [--minify] [--dev] [--watch] [--ssr] [--base /sciezka] [--assets katalog] - strona (use <mode:website>), docs/WEBSITE.md")
+    usage_cmd("emit-module", "transpiluje JEDEN plik do JEDNEGO modulu .rs, bez wiedzy o reszcie projektu - uzywane WEWNETRZNIE przez `bit build` przy `using <inna-wersja>`, patrz docs/MULTI_VERSION.md")
+    usage_sub("emit-module <plik.hcs> -o <plik.rs> --module-name <nazwa>")
     log("")
-    log("options:")
-    log("  -h, --help            show this help message and exit")
-    log("  --version             pokaz wersje hackerc")
+    log(ui_title("options:"))
+    log("  " + ui_code("-h, --help") + "            show this help message and exit")
+    log("  " + ui_code("--version") + "             pokaz wersje hackerc")
 ]
 
 !!! Znajduje wartosc flagi `-short wartosc` / `--long wartosc`
