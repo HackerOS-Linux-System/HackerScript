@@ -1,0 +1,39 @@
+using <0.6>
+
+!!! Biblioteki H# (colors, nidus, hlib) uzyte tak samo jak w H# (`use "bit -> colors"`): `get <hlib:nazwa>` + `bit` w [dependencies].
+!!! `import <...>` zawęża powiazanie do wybranych symboli (facade H# zawiera caly std H#, ktorego nazwy kolidowalyby z HackerScript).
+!!! Nazwy sa splaszczone modulami: `colors::theme::success` -> `colors_theme_success`. Struktury H# to uchwyty (np. Diagnostic),
+!!! `Result<T,E>` ma `..._tag` (0 = Ok) oraz `..._Ok_get_0` / `..._Err_get_0`.
+get <hlib:colors> import <colors_theme_success::colors_theme_error::colors_theme_warning::colors_theme_info::colors_theme_hint::colors_theme_title::colors_util_strip>
+get <hlib:nidus> import <nidus_diagnostic_error::nidus_diagnostic_Diagnostic_set_code::nidus_diagnostic_Diagnostic_set_help::nidus_diagnostic_Diagnostic_set_source_name::nidus_diagnostic_Diagnostic_set_source_code::nidus_diagnostic_Diagnostic_set_labels::Arr_nidus_span_Label_new::Arr_nidus_span_Label_push::nidus_span_primary_label::nidus_style_ascii::nidus_style_auto_theme::nidus_style_config_with::nidus_report_render>
+get <hlib:hlib> import <hlib_archive_read_manifest_json::hlib_manifest_spec_version::option_Result_string_hlib_error_HlibError_tag::option_Result_string_hlib_error_HlibError_Err_get_0::hlib_error_HlibError_get_code>
+!!! hlib linkuje libzstd i libsodium (H# nie przenosi tego do manifestu fasady)
+get <c:zstd>
+get <c:sodium>
+
+fun main() [
+    log(colors_theme_title("hlib-hsharp-demo"))
+    log(colors_theme_success("colors: kompilacja zakonczona"))
+    log(colors_theme_error("colors: cos poszlo nie tak"))
+    log(colors_theme_warning("colors: uwaga"))
+    log(colors_theme_info("colors: informacja"))
+    log(colors_theme_hint("colors: sprobuj ponownie"))
+    log(colors_util_strip(colors_theme_success("colors: bez kolorow")))
+
+    let d = nidus_diagnostic_error("nieznana zmienna 'x'")
+    nidus_diagnostic_Diagnostic_set_code(d.clone(), "hs::E0001")
+    nidus_diagnostic_Diagnostic_set_help(d.clone(), "zadeklaruj x")
+    nidus_diagnostic_Diagnostic_set_source_name(d.clone(), "main.hcs")
+    nidus_diagnostic_Diagnostic_set_source_code(d.clone(), "let y = x / 0\nlog(y)\n")
+    let ls = Arr_nidus_span_Label_new()
+    Arr_nidus_span_Label_push(ls.clone(), nidus_span_primary_label(8, 1, "tu"))
+    nidus_diagnostic_Diagnostic_set_labels(d.clone(), ls.clone())
+    log(nidus_report_render(d.clone(), nidus_style_config_with(nidus_style_ascii(), nidus_style_auto_theme())))
+
+    log("hlib spec v" + hlib_manifest_spec_version().to_string())
+    let r = hlib_archive_read_manifest_json("/nie/ma/takiego.hlib")
+    if option_Result_string_hlib_error_HlibError_tag(r.clone()) != 0 [
+        log("hlib blad (oczekiwany): " + hlib_error_HlibError_get_code(option_Result_string_hlib_error_HlibError_Err_get_0(r)))
+    ]
+    end
+]
