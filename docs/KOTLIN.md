@@ -102,5 +102,13 @@ Program zawierający konstrukcję spoza listy **nie generuje częściowego wynik
 
 ## Weryfikacja
 
-`scripts/verify.sh` buduje i uruchamia `docs/kotlin-examples/*.hcs` (gdy w systemie jest
-`kotlinc` i `java`) i porównuje wyjście z `*.out`.
+Backend Kotlin nie ma automatycznych testów w tym repozytorium.
+
+
+## Backend `use <lang:kotlin>` (0.7): `enum` i `impl`
+
+`enum` -> `sealed class` z wariantami jako `data class` (pola `f0`, `f1`...) i `object` (warianty jednostkowe);
+nazwy wariantow sa importowane (`import Shape.*`), wiec `Circle(1.0)` dziala bez prefiksu. `impl Typ` -> funkcje
+rozszerzajace (`fun Typ.metoda()`), `self` -> `this`. `match` na wariantach, `Some`/`None` i `_` -> lancuch `if`.
+Zweryfikowane kompilatorem `kotlinc` 2.0.21 (`tests/kotlin/`). Nadal nieobslugiwane: funkcje asocjowane (bez `self`),
+`trait`/`impl Trait for`, `Result`/`?`, format `{x:>5}`, `native`.
