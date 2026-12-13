@@ -2,6 +2,7 @@ include <ast_nodes>
 include <parser>
 include <typeinfer>
 include <codegen>
+include <codegen_stmt>
 get <std:string> import <str_contains>
 !! DODANE (ta runda) - patrz naprawa `transpile_file` nizej: `create_dir`
 !! (mapowane w codegen.hcs na `std::fs::create_dir_all`, WIEC JEST
@@ -156,7 +157,7 @@ fun empty_extra_signatures() -> ExtraSignatures [
 
 !!! Dopisuje do `owner` mapowanie wariant -> nazwa enuma dla JEDNEGO
 !!! `EnumDecl` (parytet z petla po `enum_decl.variants` w
-!!! `_build_variant_registry` z codegen.py - tu wydzielone, bo ten
+!!! `_build_variant_registry` z wersji w Pythonie - tu wydzielone, bo ten
 !!! plik musi to policzyc TEZ dla enumow pochodzacych z `extra.enums`,
 !!! ktore `collect_signatures` (dzialajace tylko na LOKALNYM programie)
 !!! nie widzi).
@@ -280,7 +281,7 @@ fun merge_signatures_with_extra(local: Signatures, extra: ExtraSignatures) -> Si
 
 !!! Laczy `local_mut_params` (policzone przez `compute_mut_params` TYLKO
 !!! dla tego pliku) z `extra.mut_params` - lokalne wygrywaja, parytet z
-!!! `{**extra_mut_params, **gen.mut_params}` w `generate()` (codegen.py).
+!!! `{**extra_mut_params, **gen.mut_params}` w `generate()` (Python).
 fun merge_mut_params_with_extra(local_mut: Dict<Str, Bool>, extra: ExtraSignatures) -> Dict<Str, Bool> [
     let out: Dict<Str, Bool> = local_mut.clone()
     let i = 0
@@ -501,7 +502,7 @@ struct DirectExtraction [
 
 !!! Zamienia kazdy blok `direct [ ... ]` na wyrazenie `__direct__(N)` i
 !!! zwraca (nowe_zrodlo, lista_surowych_blokow_w_kolejnosci) - parytet
-!!! z `_extract_direct_blocks` (transpiler.py). `blocks[N]` odpowiada
+!!! z `_extract_direct_blocks` (Python). `blocks[N]` odpowiada
 !!! Pythonowemu `blocks[N]` (indeksy 0..len-1 w kolejnosci wystapienia).
 !!!
 !!! Reczne skanowanie zamiast `re.compile(r"\bdirect\b").search` -
@@ -1433,6 +1434,10 @@ fun transpile_program_with_extra(prog: Program, direct_blocks: List<Str>, native
     let i = 0
     let n = prog.body.len()
     while i < n [
+        !! 0.7: znacznik zrodla - `hackerc rsmap` zamienia nim polozenia z `rustc` na `.hcs`
+        if i < prog.top_lines.len() and prog.top_lines[i] > 0 and default_source_path != "" [
+            gen.output.push("// hcs:" + default_source_path + ":" + (prog.top_lines[i] as Str))
+        ]
         gen.gen_toplevel(prog.body[i].clone())
         i = i + 1
     ]
