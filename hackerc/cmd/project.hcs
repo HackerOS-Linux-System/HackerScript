@@ -5,518 +5,18 @@ include <parser>
 include <codegen>
 include <transpiler>
 include <hlib>
+include <project_cargo>
+include <project_cache>
+include <project_paths>
 get <std:io> import <file_readable>
 get <std:env> import <env_var_or>
 get <std:string> import <str_join::str_split::str_trim::str_starts_with::str_replace::str_contains>
-
-!!! `using <wersja>` per plik (patrz docs/MULTI_VERSION.md) - odczyt
-!!! WYLACZNIE przez `tokenize()` (lexer.hcs), NIGDY `parse()`
-!!! (parser.hcs): zalozenie architektoniczne jest takie, ze skladnia
-!!! samego naglowka `using<...>` ORAZ zasady lexera (komentarze/biale
-!!! znaki) sa ZAMROZONE na zawsze miedzy wersjami jezyka - w
-!!! odroznieniu od reszty gramatyki, ktora MOZE sie zmieniac (to caly
-!!! sens `using <wersja>`). Gdyby `using<...>` samo w sobie kiedys
-!!! musialo sie zmienic, mechanizm ten by sie zapetlil (nie dalby sie
-!!! odczytac wersji pliku bez najpierw znajac jego wersje) - stad ta
-!!! twarda, udokumentowana zasada.
-!!! Zwraca `none()` gdy plik NIE zaczyna sie od `using <...>` (ani
-!!! `Eof`/blad tokenizacji) - wtedy plik jest w wersji domyslnej
-!!! projektu, jak dotychczas.
-fun peek_source_using_version(source: Str) -> Option<Str> [
-    let tokens = tokenize(source)
-    if tokens.len() < 3 [
-        end none()
-    ]
-    let t0 = tokens[0].clone()
-    if t0.kind != Keyword or t0.value != "using" [
-        end none()
-    ]
-    let t1 = tokens[1].clone()
-    if t1.kind != LAngle [
-        end none()
-    ]
-    let version = ""
-    let i = 2
-    let n = tokens.len()
-    while i < n and tokens[i].clone().kind != RAngle [
-        version = version + tokens[i].clone().value
-        i = i + 1
-    ]
-    if version == "" [
-        end none()
-    ]
-    end some(version)
-]
-
-!!! Parsuje `--version-map` z main.hcs: `"0.4=/sciezka1;0.5=/sciezka2"`
-!!! (`;`-rozdzielone pary `wersja=sciezka`) na `Dict<Str, Str>` - patrz
-!!! `bit`, ktore
-!!! generuje DOKLADNIE ten format po stronie `bit`. Pusty `s` (brak
-!!! flagi) -> pusty `dict()`, parytet ze starym zachowaniem.
-fun parse_version_map(s: Str) -> Dict<Str, Str> [
-    let out: Dict<Str, Str> = dict()
-    if s == "" [
-        end out
-    ]
-    let pairs = str_split(s, ";")
-    let i = 0
-    let n = pairs.len()
-    while i < n [
-        let pair = pairs[i].clone()
-        if pair != "" [
-            let parts = str_split(pair, "=")
-            if parts.len() == 2 [
-                out.insert(parts[0].clone(), parts[1].clone())
-            ]
-        ]
-        i = i + 1
-    ]
-    end out
-]
-
-const CARGO_TOML_HEADER: Str = "[package]\nname = \""
-const CARGO_TOML_MID: Str = "\"\nversion = \"0.0.1\"\nedition = \"2021\"\n\n[[bin]]\nname = \""
-const CARGO_TOML_TAIL: Str = "\"\npath = \"src/main.rs\"\n\n[dependencies]\n"
-!! NOWOSC 0.4 - wariant `[lib]` (cdylib+rlib) zamiast `[[bin]]`, dla
-!! `@wasm_export`/`bit build --wasm` (patrz `cargo_toml_text()` nizej
-!! i `bit`). "rlib" obok "cdylib" pozwala TEZ uzyc
-!! tego samego crate'a jako zwyklej zaleznosci Rust (np. w testach
-!! poza wasm) - "cdylib" samo jest wymagane przez `wasm-bindgen`. Bez
-!! `name = "..."` (w odroznieniu od `[[bin]]` wyzej) - Cargo domyslnie
-!! nazywa `[lib]` jak `[package]` (z myslnikami zamienionymi na `_`),
-!! wiec crate_name jest tu potrzebny TYLKO RAZ (w `[package] -> name`).
-const CARGO_TOML_WASM_MID: Str = "\"\nversion = \"0.0.1\"\nedition = \"2021\"\n\n[lib]\ncrate-type = [\"cdylib\", \"rlib\"]\npath = \"src/lib.rs\"\n\n[dependencies]\n"
-
-!! ROZBUDOWA (ta runda) - `[lib]` z SAMYM "rlib" (bez "cdylib"), dla
-!! `bit build --library` (`TargetLibrary`, patrz
-!! `bit`). W odroznieniu od wariantu WASM wyzej, to
-!! NIE jest przeznaczone do zaladowania jako biblioteka dynamiczna z
-!! innego jezyka - to zwykly crate Rust-owy, docelowo konsumowany przez
-!! inny crate Rust przez `get <work:czlonek>` (patrz docs/SYNTAX.md) -
-!! stad tylko "rlib".
-const CARGO_TOML_LIBRARY_MID: Str = "\"\nversion = \"0.0.1\"\nedition = \"2021\"\n\n[lib]\ncrate-type = [\"rlib\"]\npath = \"src/lib.rs\"\n\n[dependencies]\n"
-
-!!! Splaszczona, deterministyczna nazwa modulu Rust dla `get <std:...>`
-!!! / `get <core:...>` / `get <selfhost:...>`. MUSI byc identyczna po
-!!! obu stronach (patrz `codegen.hcs::gen_get_import`) - to jest cala
-!!! "umowa" systemu modulow. Musi tez byc poprawnym identyfikatorem
-!!! Rusta (snake_case) - `-` zamieniane na `_`.
-fun flat_module_name(source: Str, name: Str, version: Option<Str>) -> Str [
-    let out = "_hks_" + replace_dash(source) + "_" + replace_dash(name)
-    match version [
-        Some(v) -> [
-            out = out + "_" + replace_dash(v)
-        ]
-        None -> [
-        ]
-    ]
-    end out
-]
-
-fun replace_dash(s: Str) -> Str [
-    let out = ""
-    let i = 0
-    let n = s.len()
-    while i < n [
-        let c = s.char_at(i)
-        !! ROZBUDOWA (ta runda, znalezione realnym buildem - patrz
-        !! docs/ROADMAP.md) - `name` w `get <std:podkatalog/plik>`
-        !! (np. `get <std:cybersecurity/entropy>`) moze zawierac "/" -
-        !! bez tej gałęzi `flat_module_name` (nizej) produkowalby
-        !! nazwe pliku Rust z LITERALNYM "/" w srodku (np.
-        !! "_hks_std_cybersecurity/entropy.rs"), co `write_file`
-        !! probuje zapisac jako plik W PODKATALOGU, ktory nigdy nie
-        !! zostal utworzony - stad "No such file or directory".
-        if c == "-" or c == "/" [
-            out = out + "_"
-        ] else [
-            out = out + c
-        ]
-        i = i + 1
-    ]
-    end out
-]
-
-!!! `<libs_root>/<source>/lib/<name>[/<version>].hcs`.
-fun module_file_path(libs_root: Str, source: Str, name: Str, version: Option<Str>) -> Str [
-    let path = libs_root + "/" + source + "/lib/" + name
-    match version [
-        Some(v) -> [
-            path = path + "/" + v
-        ]
-        None -> [
-        ]
-    ]
-    end path + ".hcs"
-]
-
-!!! Jak `module_file_path`, ale dla `get <selfhost:...>` - pliki
-!!! `bootstrap/hackerc-self/*.hcs` leza PLASKO (bez zagniezdzenia
-!!! `<source>/lib/`), bo to nie jest "prawdziwa" biblioteka tylko
-!!! kolekcja modulow samo-hostowanego kompilatora - patrz
-!!! bootstrap/README.md.
-fun selfhost_module_file_path(bootstrap_root: Str, name: Str, version: Option<Str>) -> Str [
-    let path = bootstrap_root + "/" + name
-    match version [
-        Some(v) -> [
-            path = path + "/" + v
-        ]
-        None -> [
-        ]
-    ]
-    end path + ".hcs"
-]
-
-!!! Odcina ostatni segment `/segment` ze sciezki - `"/a/b" -> "/a"`,
-!!! `"/a" -> "/"`, `"a/b" -> "a"`, `"a" -> ""` (pusty wynik = juz nie
-!!! ma dokad isc w gore, parytet z `d.parent == d` w Pythonie na
-!!! korzeniu filesystemu).
-fun path_parent(p: Str) -> Str [
-    let n = p.len()
-    let i = n
-    while i > 0 and p.char_at(i - 1) != "/" [
-        i = i - 1
-    ]
-    if i == 0 [
-        end ""
-    ]
-    let end_i = i - 1
-    if end_i == 0 [
-        end "/"
-    ]
-    end p.slice(0, end_i)
-]
-
-!!! Szuka katalogu `libs/` (z podkatalogiem `core/`) zaczynajac od
-!!! `start` i idac w gore drzewa katalogow - tak jak `bit` szuka
-!!! `Bit.hk`. Uzywa PRAWDZIWEGO sprawdzenia katalogu (`dir_exists`,
-!!! `get <std:fs>` - dodane w tej sesji), NIE JUZ sondowania przez
-!!! plik-znacznik jak wczesniej (patrz historia w bootstrap/README.md).
-!!! Rozwiazuje `d` do sciezki BEZWZGLEDNEJ (parytet z Python `.resolve()`)
-!!! - NAPRAWA BUGA: bez tego, dla `d` bedacego "gola" wzgledna nazwa
-!!! pliku (np. "main.hcs") lub pustym stringiem (patrz `path_parent`),
-!!! `find_libs_root`/`find_bootstrap_root` moglyby sprawdzic co
-!!! najwyzej JEDEN katalog wzgledem CWD i sie poddac - zamiast
-!!! faktycznie wejsc w gore PRAWDZIWEGO drzewa katalogow az do korzenia
-!!! systemu plikow (patrz historia w bootstrap/README.md).
-fun to_absolute_dir(d: Str) -> Str [
-    if d.len() > 0 and d.char_at(0) == "/" [
-        end d
-    ]
-    match current_dir() [
-        Ok(cwd) -> [
-            if d.len() == 0 [
-                end cwd
-            ]
-            end cwd + "/" + d
-        ]
-        Err(_e) -> [
-            end d
-        ]
-    ]
-]
-
-fun find_libs_root(start: Str) -> Option<Str> [
-    let d = to_absolute_dir(start)
-    let prev_d = "\0no-such-dir"
-    while d != prev_d [
-        let candidate = path_join_safe(d.clone(), "libs/core")
-        if dir_exists(candidate) [
-            end some(path_join_safe(d, "libs"))
-        ]
-        prev_d = d.clone()
-        d = path_parent(d)
-    ]
-    end none()
-]
-
-!!! Jak `find_libs_root`, ale szuka `bootstrap/hackerc-self/`. UWAGA:
-!!! od kiedy `get <selfhost:...>` jest zablokowane (patrz
-!!! `parser.hcs::parse_get_import` i bootstrap/README.md) - `include
-!!! <sciezka>` NIE UZYWA `bootstrap_root` wcale (rozwiazuje sie
-!!! WZGLEDEM pliku z `include`, nie od globalnego korzenia) - ta
-!!! funkcja i parametr `bootstrap_root` w `build_project`/
-!!! `collect_project_signatures` sa wiec dzis PRAKTYCZNIE MARTWE,
-!!! zachowane tylko dla zgodnosci sygnatur (i na wypadek przyszlego
-!!! `get <selfhost:...>`, gdyby kiedys mial wrocic w innej roli).
-fun find_bootstrap_root(start: Str) -> Option<Str> [
-    let d = to_absolute_dir(start)
-    let prev_d = "\0no-such-dir"
-    while d != prev_d [
-        let candidate = path_join_safe(d.clone(), "bootstrap/hackerc-self")
-        if dir_exists(candidate.clone()) [
-            end some(candidate)
-        ]
-        prev_d = d.clone()
-        d = path_parent(d)
-    ]
-    end none()
-]
-
-!!! Rozwiazywanie bibliotek menedzera pakietow `bit` dla
-!!! `get <bit:nazwa[::plik]>`. Uklad katalogow jest
-!!! TEN SAM, ktory tworzy `bit` (patrz jego README, sekcja
-!!! `[directories]`):
-!!!
-!!!   1. `$BIT_LIBS` - katalog bibliotek ustawiany przez `bit` dla
-!!!      kompilatora (patrz tez `BIT_LIBS_FLAT`),
-!!!   2. `<projekt>/cache/libs/` - szukany od katalogu wejscia W GORE
-!!!      (tryb projektowy: `bit` linkuje tu zaleznosci projektu),
-!!!   3. `~/.hackeros/libs/` - biblioteki wspolne (tryb domyslny).
-!!!
-!!! W kazdym z nich biblioteka `nazwa` to katalog `<root>/<nazwa>/` ze
-!!! zrodlami wprost ALBO `<root>/<nazwa>/current/` (tryb wspolny, link
-!!! do aktywnej wersji). Jawna flaga `--bit-root <katalog>` omija
-!!! autodetekcje.
-fun find_bit_cache_root(start: Str) -> Option<Str> [
-    let from_env = env_var_or("BIT_LIBS", "")
-    if from_env != "" [
-        if dir_exists(from_env.clone()) [
-            end some(from_env)
-        ]
-    ]
-    let d = to_absolute_dir(start)
-    let prev_d = "\0no-such-dir"
-    while d != prev_d [
-        let candidate = path_join_safe(d.clone(), "cache/libs")
-        if dir_exists(candidate.clone()) [
-            end some(candidate)
-        ]
-        prev_d = d.clone()
-        d = path_parent(d)
-    ]
-    let home = env_var_or("HOME", "")
-    if home != "" [
-        let shared = home + "/.hackeros/libs"
-        if dir_exists(shared.clone()) [
-            end some(shared)
-        ]
-    ]
-    end none()
-]
-
-!!! Katalog zrodel biblioteki `name` wewnatrz `root`: `<root>/<name>/current`
-!!! (tryb wspolny) jesli istnieje, wpp. `<root>/<name>` (tryb plaski).
-fun bit_lib_dir(root: Str, name: Str) -> Str [
-    let shared = root.clone() + "/" + name.clone() + "/current"
-    if dir_exists(shared.clone()) [
-        end shared
-    ]
-    end root + "/" + name
-]
-
-!!! Plik `.hcs` modulu biblioteki `bit`. Konwencja bit dla bibliotek
-!!! HackerScript: zrodla w `lib/` (`lib/mod.hcs` = caly pakiet,
-!!! `lib/<plik>.hcs` = `get <bit:nazwa::plik>`); dla starszych bibliotek
-!!! `mod.hcs`/`<plik>.hcs` w korzeniu repo. Zwraca PIERWSZY istniejacy
-!!! kandydat, a gdy zaden nie istnieje - pierwszego (komunikat o braku
-!!! pliku dostaje wtedy sensowna sciezke).
-fun bit_module_file_path(bit_root: Str, name: Str, version: Option<Str>) -> Str [
-    let dir = bit_lib_dir(bit_root, name)
-    let stem = "mod"
-    match version [
-        Some(v) -> [
-            stem = v
-        ]
-        None -> [
-        ]
-    ]
-    let primary = dir.clone() + "/lib/" + stem.clone() + ".hcs"
-    if file_readable(primary.clone()) [
-        end primary
-    ]
-    let fallback = dir + "/" + stem + ".hcs"
-    if file_readable(fallback.clone()) [
-        end fallback
-    ]
-    end primary
-]
-
-!!! NOWOSC 0.4 - szuka korzenia CALEGO workspace dla
-!!! `get <work:member[::plik]>` (analog Rustowego `use
-!!! nazwa_membera::modul::*;` dla czlonka `cargo`-owego workspace,
-!!! patrz docs/SYNTAX.md), zaczynajac od `start` i idac w gore. W
-!!! przeciwienstwie do `find_libs_root` (zawsze szuka JEDNEGO,
-!!! ustalonego katalogu `libs/core`) tu szukana nazwa (`member_name`)
-!!! jest DOWOLNA - wiec sprawdzamy, dla kazdego kandydata na korzen
-!!! `d`, czy `<d>/<member_name>/lib` istnieje jako katalog - TA SAMA
-!!! lekka heurystyka "sondowania katalogu", bez parsowania Bit.hk
-!!! (celowo - `hackerc` moze byc wywolywany samodzielnie, bez `bit`,
-!!! wiec nie moze zakladac jego obecnosci ani konkretnego ksztaltu
-!!! manifestu; parsowanie PRAWDZIWEGO `[workspace] -> members` -
-!!! zeby wychwycic pomylki w nazwie czy pozwolic/zabronic importu -
-!!! jest zadaniem `bit`, patrz `bit` i
-!!! `bit`).
-!!!
-!!! Konwencja: czlonek workspace jest importowalny przez
-!!! `get <work:...>` WTEDY I TYLKO WTEDY, gdy ma `<czlonek>/lib/mod.hcs`
-!!! (DOKLADNIE ten sam ksztalt co `libs/core`/`libs/std` - ktore same
-!!! sa zreszta importowalne TEZ przez `get <work:core>`/
-!!! `get <work:std>`, `find_libs_root` zostaje jako krotszy,
-!!! dedykowany alias dla nich dwoch). Czlonek z samym `cmd/main.hcs`
-!!! (binarka, patrz `find_cmd_entry` w bit) NIE jest
-!!! importowalny w ten sposob - to swiadomy podzial (jak w opisie
-!!! [workspace] w Bit.hk): "binarki" sa budowane osobno, "biblioteki"
-!!! sa wspoldzielone przez `get <work:...>`; czlonek MOZE miec oba
-!!! ksztalty naraz (wlasny `cmd/main.hcs` I `lib/mod.hcs`), jesli ma
-!!! byc jednoczesnie samodzielnym narzedziem i biblioteka dla innych.
-!!! NAPRAWA (ta runda) - patrz docs/ROADMAP.md, "include <work:...>
-!!! zwraca puste moduly przy `bit build --wasm`". Przed ta naprawa
-!!! sprawdzane bylo WYLACZNIE `<d>/<member>/lib` - poprawne dla
-!!! czlonkow-bibliotek (`libs/core`, `libs/std`), ale FALSZYWE dla
-!!! czlonkow-binarek trzymajacych zrodlo w `cmd/` zamiast `lib/`
-!!! (`hackerc`, `bit`, `playground` - patrz
-!!! konwencja `cmd/main.hcs` od 0.4).
-!!! Dla `include <work:hackerc::ast_nodes>` (patrz
-!!! `playground/cmd/main.hcs`) `find_workspace_root` zawsze zwracalo
-!!! `none()`, bo `<root>/hackerc/lib` nigdy nie istnieje - `hackerc` ma
-!!! TYLKO `hackerc/cmd/`. Skutek: `resolve_include_path` w
-!!! Discovery.resolve failowalo po cichu (samo ostrzezenie, patrz
-!!! `collect_module_imports`/`Discovery.resolve` nizej), WIEC modul
-!!! nigdy nie trafial do `mod_names`/`module_files` - ale
-!!! `gen_include`/`gen_get_import` w codegen.hcs dzialaja NIEZALEZNIE
-!!! od wyniku Discovery (przetwarzaja kazdy `IncludeStmt`/
-!!! `GetImportStmt` napotkany w ciele pliku) i tak emitowaly
-!!! `use crate::_hks_inc_work_hackerc__ast_nodes::*;` - stad
-!!! `error[E0432]: unresolved import` (modul deklarowany w `use`,
-!!! ale nigdy nie zapisany jako plik ani wymieniony w `mod ...;`).
-!!! Naprawa: sprawdzamy istnienie ALBO `<member>/lib`, ALBO
-!!! `<member>/cmd` - patrz tez `work_module_file_path` nizej (musi
-!!! wybrac ten sam wariant, inaczej `find_workspace_root` znajdzie
-!!! korzen, ale `work_module_file_path` nadal wskaze na nieistniejacy
-!!! `lib/<plik>.hcs`).
-fun find_workspace_root(start: Str, member_name: Str) -> Option<Str> [
-    let d = to_absolute_dir(start)
-    let prev_d = "\0no-such-dir"
-    while d != prev_d [
-        let lib_candidate = path_join_safe(d.clone(), member_name.clone() + "/lib")
-        let cmd_candidate = path_join_safe(d.clone(), member_name.clone() + "/cmd")
-        if dir_exists(lib_candidate) or dir_exists(cmd_candidate) [
-            end some(d)
-        ]
-        prev_d = d.clone()
-        d = path_parent(d)
-    ]
-    end none()
-]
-
-!!! `<workspace_root>/<member>/lib/<wersja-jako-plik>.hcs` - analog
-!!! `bit_module_file_path`, dla `get <work:member[::plik]>`. Brak `::`
-!!! (samo `get <work:member>`) laduje w `<member>/lib/mod.hcs` -
-!!! DOKLADNIE parytet z tym, jak `get <std:nazwa>` bez `::` lądowałoby
-!!! w `libs/std/lib/mod.hcs`.
-!!!
-!!! NAPRAWA (ta runda, parytet z `find_workspace_root` wyzej): dla
-!!! czlonkow-binarek (`hackerc`/`bit`/`playground`), ktore
-!!! NIE MAJA `<member>/lib/`, sciezka `lib/...` po prostu nie istnieje
-!!! - wiec probujemy najpierw wariant `lib/` (priorytet, jak dotad, dla
-!!! czlonkow-bibliotek), a gdy plik tam nie istnieje, spadamy na
-!!! `cmd/<v>.hcs` (albo `cmd/main.hcs`, gdy `version` to `none()` -
-!!! konwencja jedynego dopuszczalnego wejscia czlonka-binarki od 0.4).
-fun work_module_file_path(workspace_root: Str, member: Str, version: Option<Str>) -> Str [
-    let lib_path = workspace_root + "/" + member + "/lib/"
-    let cmd_path = workspace_root + "/" + member + "/cmd/"
-    match version [
-        Some(v) -> [
-            lib_path = lib_path + v
-            cmd_path = cmd_path + v
-        ]
-        None -> [
-            lib_path = lib_path + "mod"
-            cmd_path = cmd_path + "main"
-        ]
-    ]
-    lib_path = lib_path + ".hcs"
-    cmd_path = cmd_path + ".hcs"
-    if file_readable(lib_path.clone()) [
-        end lib_path
-    ]
-    end cmd_path
-]
-
-!!! Szuka archiwum `.hlib` dla `get <hlib:name[::version]>`, w tej
-!!! kolejnosci:
-!!!   1. `<bit_root>/<name>/<name>.hlib` i `<bit_root>/<name>/dist/<name>.hlib`
-!!!      - biblioteka bit MOZE dostarczac prekompilowany `.hlib` obok (albo
-!!!        zamiast) surowego `.hcs` - to jest "liby bit jako hlib"
-!!!   2. `<base_dir_lub_przodek>/hlibs/<name>.hlib` - wlasne `.hlib`
-!!!      projektu, szukane w gore drzewa katalogow (jak `bytes ->` w H#)
-!!!   3. `<libs_root>/hlib/<name>.hlib` - globalny slot obok `std`/`core`
-!!!   4. `/usr/lib/HackerOS/HackerScript/hlibs/<name>.hlib` - systemowy
-!!! Kazdy krok probuje najpierw `<name>-<version>.hlib` (jesli podano
-!!! wersje), potem `<name>.hlib`.
-fun find_hlib_file_path(name: Str, version: Option<Str>, base_dir: Str, bit_root: Option<Str>, libs_root: Option<Str>) -> Option<Str> [
-    let filenames: List<Str> = []
-    match version.clone() [
-        Some(v) -> [ filenames.push(name + "-" + v + ".hlib") ]
-        None -> [ ]
-    ]
-    filenames.push(name + ".hlib")
-
-    let dirs: List<Str> = []
-    match bit_root.clone() [
-        Some(vr) -> [
-            dirs.push(bit_lib_dir(vr.clone(), name.clone()))
-            dirs.push(bit_lib_dir(vr, name.clone()) + "/dist")
-        ]
-        None -> [ ]
-    ]
-
-    let d = to_absolute_dir(base_dir)
-    let prev_d = "\0no-such-dir"
-    while d != prev_d [
-        dirs.push(path_join_safe(d.clone(), "hlibs"))
-        prev_d = d.clone()
-        d = path_parent(d)
-    ]
-
-    !! NAPRAWA: `bit` ustawia $BIT_LIBS na katalog GLOBALNY, wiec `find_bit_cache_root` zwraca tylko jeden korzen i
-    !! zaleznosci projektu (`<projekt>/cache/libs/<name>` - np. `path =>`, git, rejestr) nigdy nie byly szukane, a
-    !! `get <hlib:name>` zgłaszalo "nie znaleziono .hlib". Dodatkowo: cache/libs w gore drzewa i ~/.hackeros/libs.
-    let d2 = to_absolute_dir(base_dir)
-    let prev_d2 = "\0no-such-dir"
-    while d2 != prev_d2 [
-        let cl = path_join_safe(d2.clone(), "cache/libs")
-        if dir_exists(cl.clone()) [
-            dirs.push(bit_lib_dir(cl.clone(), name.clone()))
-            dirs.push(bit_lib_dir(cl, name.clone()) + "/dist")
-        ]
-        prev_d2 = d2.clone()
-        d2 = path_parent(d2)
-    ]
-    let home2 = env_var_or("HOME", "")
-    if home2 != "" [
-        dirs.push(bit_lib_dir(home2.clone() + "/.hackeros/libs", name.clone()))
-        dirs.push(bit_lib_dir(home2 + "/.hackeros/libs", name.clone()) + "/dist")
-    ]
-
-    match libs_root.clone() [
-        Some(lr) -> [ dirs.push(lr + "/hlib") ]
-        None -> [ ]
-    ]
-    dirs.push("/usr/lib/HackerOS/HackerScript/hlibs")
-
-    let di = 0
-    while di < dirs.len() [
-        let fi = 0
-        while fi < filenames.len() [
-            let candidate = path_join_safe(dirs[di].clone(), filenames[fi].clone())
-            if file_readable(candidate.clone()) [
-                end some(candidate)
-            ]
-            fi = fi + 1
-        ]
-        di = di + 1
-    ]
-    end none()
-]
-
 
 !!! katalog PLIKU, w ktorym sie znajduje (potrzebny WYLACZNIE dla
 !!! `IncludeStmt`, rozwiazywanego wzgledem tego katalogu - `GetImportStmt`
 !!! ignoruje `base_dir`, zawsze szuka od libs_root/bootstrap_root).
 !!! HackerScript nie ma tupli, wiec wlasny struct - parytet z parami
-!!! `(stmt, base_dir)` w `module_stmts()` (project.py).
+!!! `(stmt, base_dir)` w `module_stmts()` (Python).
 struct QueueItem [
     stmt: Stmt,
     base_dir: Str,
@@ -529,23 +29,6 @@ struct QueueItem [
     work_member: Option<Str>
 ]
 
-!!! Doklejenie `rest` DO `base` jako sciezka - jak Python `pathlib.Path
-!!! (base) / rest` (ktorego uzywa oryginal - `project.py`): dla PUSTEGO
-!!! `base` (plik zrodlowy bez katalogu, np. `src = "main.hcs"` -
-!!! `path_parent` zwraca `""`) zwraca `rest` WPROST (BEZ wiodacego "/"),
-!!! zamiast naiwnej konkatenacji `base + "/" + rest`, ktora dla pustego
-!!! `base` dawalaby BLEDNIE `"/" + rest` - SCIEZKE BEZWZGLEDNA OD
-!!! KORZENIA SYSTEMU PLIKOW zamiast wzglednej do biezacego katalogu.
-!!! NAPRAWA BUGA: patrz historia w bootstrap/README.md - `include <...>`
-!!! szukalo w "/nazwa.hcs" zamiast we wlasciwym katalogu, gdy plik
-!!! zrodlowy byl podany BEZ katalogu (np. `hackerc build main.hcs`
-!!! uruchomione z wewnatrz `bootstrap/hackerc-self/`).
-fun path_join_safe(base: Str, rest: Str) -> Str [
-    if base.len() == 0 [
-        end rest
-    ]
-    end base + "/" + rest
-]
 
 !!! Indeks pierwszego wystapienia `needle` w `s`, albo `-1` - reczny
 !!! skan znak po znaku (jezyk nie ma jeszcze wbudowanego
@@ -580,7 +63,7 @@ fun find_substr(s: Str, needle: Str) -> Int [
     end -1
 ]
 
-!!! Parytet z `resolve_include_path` (project.py) - rozwiazuje `include
+!!! Parytet z `resolve_include_path` (Python) - rozwiazuje `include
 !!! <raw_path>` na prawdziwy plik `.hcs`, WZGLEDEM `base_dir`. Kolejnosc
 !!! jak Rustowe `mod nazwa;` (plik przed katalogiem).
 !!! NOWOSC 0.4 - drugi ksztalt: `raw_path` zaczynajacy sie od `"work:"`
@@ -659,32 +142,8 @@ fun extract_work_member(path: Str) -> Option<Str> [
     end none()
 ]
 
-!!! Parytet z `flat_include_module_name` (project.py) - MUSI byc
-!!! identyczna jak kopia w codegen.hcs (ta sama "umowa" co
-!!! `flat_module_name`, patrz tam).
-fun flat_include_module_name(path: Str) -> Str [
-    let p = path
-    if p.len() >= 4 and p.slice(p.len() - 4, p.len()) == ".hcs" [
-        p = p.slice(0, p.len() - 4)
-    ]
-    let out = ""
-    let i = 0
-    let n = p.len()
-    while i < n [
-        let c = p.char_at(i)
-        !! ZMIANA 0.4: ":" dopisane do zamienianych znakow - potrzebne
-        !! dla nowego "work:czlonek::plik" (patrz resolve_include_path/
-        !! parse_include), ktore inaczej wygenerowaloby nazwe modulu
-        !! zawierajaca dwukropki - NIEPOPRAWNA jako identyfikator Rust.
-        if c == "-" or c == "/" or c == ":" [
-            out = out + "_"
-        ] else [
-            out = out + c
-        ]
-        i = i + 1
-    ]
-    end "_hks_inc_" + out
-]
+!!! `flat_include_module_name` (nazwa modulu dla `include <sciezka>`) jest zdefiniowana w codegen.hcs - jedna kopia,
+!!! zeby glob-importy modulow nie dawaly dwuznacznosci (E0659).
 
 struct DiscoveredFile [
     path: Str,
@@ -840,7 +299,7 @@ impl Discovery [
                                 Err(_e3) -> [
                                 ]
                             ]
-                            let empty_prog = Program([], [], [], [])
+                            let empty_prog = Program([], [], [], [], [])
                             self.files.push(DiscoveredFile(path, flat_name, source_tag, empty_prog, [], [], [], [], [], [], [], [], some(rust_text), work_member))
                             end true
                         ]
@@ -926,7 +385,7 @@ impl Discovery [
             i = i + 1
         ]
         if changed [
-            self.files[idx].program = Program(new_body, [], [], [])
+            self.files[idx].program = Program(new_body, [], [], [], [])
         ]
     ]
 
@@ -964,15 +423,7 @@ impl Discovery [
                         let mod_file = ""
                         let have_root = false
                         if isource == "selfhost" [
-                            match bootstrap_root.clone() [
-                                Some(br) -> [
-                                    mod_file = selfhost_module_file_path(br, iname.clone(), iversion.clone())
-                                    have_root = true
-                                ]
-                                None -> [
-                                    self.warnings.push("get <selfhost:" + iname.clone() + "> - nie znaleziono katalogu bootstrap/hackerc-self/ - modul " + flat.clone() + " nie zostanie zbudowany")
-                                ]
-                            ]
+                            self.warnings.push("get <selfhost:" + iname.clone() + "> nie jest obslugiwane - uzyj `include <plik>`")
                         ] elif isource == "bit" [
                             match bit_root.clone() [
                                 Some(vr) -> [
@@ -1134,7 +585,7 @@ impl Discovery [
 !!! Dopisuje do `queue` kazdy `GetImportStmt` (dla `std`/`core`/
 !!! `selfhost`/`bit`/`work`/`hlib`) i kazdy `IncludeStmt` na
 !!! najwyzszym poziomie `prog` - parytet z `module_stmts()`
-!!! (project.py). `work` DODANE w 0.4 (patrz `find_workspace_root`
+!!! (Python). `work` DODANE w 0.4 (patrz `find_workspace_root`
 !!! powyzej) - `get <work:member[::plik]>`, ogolny odpowiednik Rustowego
 !!! `use nazwa_membera::...;` dla DOWOLNEGO czlonka workspace majacego
 !!! `lib/mod.hcs` (nie tylko `core`/`std`, ktore maja wlasne,
@@ -1198,14 +649,18 @@ fun collect_module_imports(prog: Program, base_dir: Str, queue: List<QueueItem>,
 !!! struct zamiast tupli (HackerScript nie ma generycznych tupli).
 struct ProjectSignatures [
     sigs: ExtraSignatures,
-    warnings: List<Str>
+    warnings: List<Str>,
+    !! programy pozostalych plikow projektu (bez wejsciowego) i znacznik, ze
+    !! czesc nazw pochodzi spoza HackerScript - dla `semantic_check`
+    programs: List<Program>,
+    opaque: Bool
 ]
 
 !!! Faza 1 z `build_project` (discovery + globalny rejestr sygnatur),
 !!! wydzielona do samodzielnego uzycia - parytet z
 !!! `collect_project_signatures`. `libs_root`/`bootstrap_root`/
 !!! `bit_root` `none()` -> auto-wykrywanie przez
-!!! `find_libs_root`/`find_bootstrap_root`/`find_bit_cache_root`
+!!! `find_libs_root`/`find_bit_cache_root`
 !!! zaczynajac od `entry`.
 !!!
 !!! ROZBUDOWA (ta runda, patrz docs/MULTI_VERSION.md) - `own_version`/
@@ -1222,13 +677,6 @@ fun collect_project_signatures(entry: Str, libs_root: Option<Str>, bootstrap_roo
         ]
     ]
     let br = bootstrap_root
-    match br.clone() [
-        Some(_v) -> [
-        ]
-        None -> [
-            br = find_bootstrap_root(entry.clone())
-        ]
-    ]
     let vr = bit_root
     match vr.clone() [
         Some(_v) -> [
@@ -1317,14 +765,16 @@ fun collect_project_signatures(entry: Str, libs_root: Option<Str>, bootstrap_roo
         !! `mut_params` i wywolania `&mut`-funkcji z INNYCH modulow dostawaly
         !! `&x` zamiast `&mut x`. Teraz: globalny punkt staly po petli (nizej).
 
+        !! NAPRAWIONE 0.7: klucze maja postac `Typ::metoda::parametr`, a nie `Typ::metoda` - przez to
+        !! wywolania metod `&mut self` z INNEGO pliku dostawaly `&self`. Przenosimy wszystkie wpisy.
         let empty_extra: Dict<Str, Bool> = dict()
         let file_method_mut_params = compute_method_mut_params(df.program.clone(), empty_extra)
+        let mm_keys: List<Str> = file_method_mut_params.keys()
         let mmi = 0
-        let mmn = method_names.len()
-        while mmi < mmn [
-            match file_method_mut_params.fetch(method_names[mmi].clone()) [
+        while mmi < mm_keys.len() [
+            match file_method_mut_params.fetch(mm_keys[mmi].clone()) [
                 Some(v) -> [
-                    method_mut_params.insert(method_names[mmi].clone(), v)
+                    method_mut_params.insert(mm_keys[mmi].clone(), v)
                 ]
                 None -> [
                 ]
@@ -1374,279 +824,20 @@ fun collect_project_signatures(entry: Str, libs_root: Option<Str>, bootstrap_roo
     ]
 
     let sigs = ExtraSignatures(functions, function_names, structs, struct_names, enums, enum_names, methods, method_names, mut_params, method_mut_params, extern_fn_names, extern_fn_name_list)
-    end ProjectSignatures(sigs, disc.warnings)
-]
-
-!!! NOWOSC (0.2) - features crate'ow w `get <crates:...>`.
-!!! Skladnia: `get <crates:nazwa::wersja+feature1+feature2>` - czesc po
-!!! pierwszym `+` to lista features Cargo, np.
-!!! `get <crates:cranelift-codegen::0.116+all-arch>` daje
-!!! `cranelift-codegen = { version = "0.116", features = ["all-arch"] }`.
-!!! Bez `+` zostaje zwykle `nazwa = "wersja"` (zachowanie bez zmian).
-fun crate_dep_line(name: Str, version: Str) -> Str [
-    if not str_contains(version.clone(), "+") [
-        end name + " = \"" + version + "\"\n"
-    ]
-    let parts = str_split(version, "+")
-    let feats = ""
-    let k = 1
-    while k < parts.len() [
-        if k > 1 [
-            feats = feats + ", "
+    let programs: List<Program> = []
+    let opaque = disc.warnings.len() > 0
+    let pi = 0
+    while pi < fn_ [
+        let pf = disc.files[pi].clone()
+        if pf.native_blocks.len() > 0 or pf.pre_transpiled_rust.is_some() [
+            opaque = true
         ]
-        feats = feats + "\"" + parts[k].clone() + "\""
-        k = k + 1
-    ]
-    end name + " = { version = \"" + parts[0].clone() + "\", features = [" + feats + "] }\n"
-]
-
-
-fun cargo_toml_text(crate_name: Str, needs_pyo3: Bool, needs_native_js: Bool, needs_sandbox: Bool, needs_hot_reload: Bool, needs_native_cpp: Bool, needs_wasm_bindgen: Bool, force_library: Bool, deps_names: List<Str>, deps_versions: List<Str>, needs_native_java: Bool, needs_sha256: Bool) -> Str [
-    let deps_lines = ""
-    !!! 0.6: wbudowane zaleznosci (pyo3/rquickjs/libc/libloading/wasm-bindgen/jni)
-    !!! NIE sa dopisywane, gdy ten sam crate przyszedl juz z `get <crates:...>`
-    !!! (np. `std:term` deklaruje `libc`, a `$ ... $` tez potrzebuje `libc`) -
-    !!! inaczej Cargo konczy sie "duplicate key". Zaleznosc z `get` ma pierwszenstwo
-    !!! (dla `pyo3` musi sama zawierac feature `auto-initialize`).
-    if needs_pyo3 and not list_contains_str(deps_names, "pyo3") [
-        deps_lines = deps_lines + "pyo3 = { version = \"0.22\", features = [\"auto-initialize\"] }\n"
-    ]
-    if needs_native_js and not list_contains_str(deps_names, "rquickjs") [
-        deps_lines = deps_lines + "rquickjs = \"0.6\"\n"
-    ]
-    if needs_sandbox and not list_contains_str(deps_names, "libc") [
-        deps_lines = deps_lines + "libc = \"0.2\"\n"
-    ]
-    if needs_hot_reload and not list_contains_str(deps_names, "libloading") [
-        deps_lines = deps_lines + "libloading = \"0.8\"\n"
-    ]
-    !! NOWOSC 0.4 - `wasm-bindgen` dla `@wasm_export` (patrz
-    !! `CARGO_TOML_WASM_MID` powyzej i `bit`, gdzie
-    !! `bit build --wasm` faktycznie kompiluje ten crate na
-    !! `wasm32-unknown-unknown`).
-    if needs_wasm_bindgen and not list_contains_str(deps_names, "wasm-bindgen") [
-        deps_lines = deps_lines + "wasm-bindgen = \"0.2\"\n"
-    ]
-    !! ROZBUDOWA (ta runda, patrz docs/JAVA.md) - `jni` dla `native
-    !! {java}(...)` - w [dependencies] (nie [build-dependencies], w
-    !! odroznieniu od `cc` przy C++) - embedded JVM zyje W RUNTIME
-    !! skompilowanej binarki, nie tylko podczas budowania. Feature
-    !! "invocation" wlacza tworzenie JVM z poziomu Rusta
-    !! (`JavaVM::new`) - bez niej crate `jni` obsluguje tylko
-    !! ODWROTNY kierunek (Java->Rust, `#[no_mangle] extern "system"
-    !! fn Java_...`), ktory NIE jest tym, czego potrzebuje `native
-    !! {java}(...)` (Rust->Java).
-    if needs_native_java and not list_contains_str(deps_names, "jni") [
-        deps_lines = deps_lines + "jni = { version = \"0.21\", features = [\"invocation\"] }\n"
-    ]
-    !! ROZBUDOWA (ta runda) - `sha256_hex(...)` - `sha2`/`hex` to juz
-    !! sprawdzone zaleznosci tego bootstrapu (patrz `hlib.hcs`).
-    !! NAPRAWIONY BUG (ta runda, znaleziony realnym buildem na
-    !! `hackerc` samym w sobie - patrz docs/ROADMAP.md): `hlib.hcs`
-    !! JUZ deklaruje `sha2`/`hex` przez `get <crates:sha2::0.10>` (w
-    !! `deps_names`/`deps_versions` ponizej) - bez tego sprawdzenia
-    !! dublowalibysmy wpis `[dependencies] sha2 = ...` (Cargo/TOML
-    !! odrzuca zduplikowane klucze w tej samej tabeli) za KAZDYM razem,
-    !! gdy projekt uzywa I `sha256_hex` (wykrywane przez skan tekstu
-    !! wygenerowanego kodu, patrz transpiler.hcs), I czegokolwiek z
-    !! `hlib.hcs` (albo wlasnego `get <crates:sha2...>`).
-    if needs_sha256 and not list_contains_str(deps_names, "sha2") [
-        deps_lines = deps_lines + "sha2 = \"0.10\"\n"
-    ]
-    if needs_sha256 and not list_contains_str(deps_names, "hex") [
-        deps_lines = deps_lines + "hex = \"0.4\"\n"
-    ]
-    let i = 0
-    let n = deps_names.len()
-    while i < n [
-        !!! `ed25519-dalek` - `hlib.hcs::hlib_keygen` wola
-        !!! `SigningKey::generate(&mut OsRng)`, ktore w wersji 2.x
-        !!! jest schowane za opcjonalnym feature'em `rand_core`
-        !!! (`#[cfg(any(test, feature = "rand_core"))]` w
-        !!! signing.rs) - bez tego `cargo build` konczy sie
-        !!! `E0599: no function or associated item named 'generate'`.
-        !!! `ureq` (`get <std:http>`, `libs/std/lib/http.hcs`) - domyslnie
-        !!! (feature "tls") uzywa `webpki-roots`, czyli migawki
-        !!! zaufanych CA WBUDOWANEJ w binarke W CHWILI KOMPILACJI - na
-        !!! systemie z inna (np. starsza, przypieta pod stary `rustc`
-        !!! przy budowaniu samego hackerc/bit) wersja `rustls`/
-        !!! `webpki-roots` niz ta, ktorej Cargo akurat uzyje, zdarza sie
-        !!! `invalid peer certificate: UnknownIssuer` mimo poprawnego,
-        !!! aktualnego systemowego magazynu CA (zweryfikowane w praktyce
-        !!! przy `bit install` na GitHub). Feature "native-certs" przelacza na
-        !!! `rustls-native-certs` (systemowy magazyn CA, zawsze
-        !!! aktualny wzgledem dystrybucji) - bezpieczniejszy domyslny
-        !!! wybor dla WSZYSTKICH uzytkownikow `get <std:http>`
-        !!! (pypi/crates/npm/jsr/bit), nie tylko obejscie na
-        !!! potrzeby jednego srodowiska.
-        if deps_names[i] == "ureq" [
-            deps_lines = deps_lines + deps_names[i] + " = { version = \"" + deps_versions[i] + "\", features = [\"native-certs\"] }\n"
-        ] elif deps_names[i] == "tokio" [
-            !!! 0.6: dla crate'ow wasm (`needs_wasm_bindgen`) tokio dostaje ("rt", "sync", "time"),
-            !!! bo `rt-multi-thread` nie jest wspierane na wasm32 (compile_error! w tokio);
-            !!! poza wasm - wielowatkowy runtime jak dotad.
-            let tokio_rt = "rt-multi-thread"
-            if needs_wasm_bindgen [
-                tokio_rt = "rt"
-            ]
-            deps_lines = deps_lines + "tokio = { version = \"" + deps_versions[i] + "\", features = [\"" + tokio_rt + "\", \"sync\", \"time\"] }\n"
-        ] elif deps_names[i] == "ed25519-dalek" [
-            deps_lines = deps_lines + deps_names[i] + " = { version = \"" + deps_versions[i] + "\", features = [\"rand_core\"] }\n"
-        ] elif deps_names[i] == "serde" or deps_names[i] == "clap" [
-            !! PATCH (port Hacker Lang): feature "derive" jak w oryg. workspace Cargo.toml
-            deps_lines = deps_lines + deps_names[i] + " = { version = \"" + deps_versions[i] + "\", features = [\"derive\"] }\n"
-        ] elif deps_names[i] == "tracing-subscriber" [
-            deps_lines = deps_lines + deps_names[i] + " = { version = \"" + deps_versions[i] + "\", features = [\"env-filter\"] }\n"
-        ] elif deps_names[i] == "nix" [
-            deps_lines = deps_lines + deps_names[i] + " = { version = \"" + deps_versions[i] + "\", features = [\"user\"] }\n"
-        ] elif deps_names[i] == "cranelift-codegen" and not str_contains(deps_versions[i].clone(), "+") [
-            deps_lines = deps_lines + deps_names[i] + " = { version = \"" + deps_versions[i] + "\", features = [\"all-arch\"] }\n"
-        ] else [
-            deps_lines = deps_lines + crate_dep_line(deps_names[i].clone(), deps_versions[i].clone())
+        if pi > 0 [
+            programs.push(pf.program.clone())
         ]
-        i = i + 1
+        pi = pi + 1
     ]
-    !!! ZMIANA 0.3 - `native` `{C++}` `[ ... ]` (patrz `codegen.hcs::gen_native`)
-    !!! wymaga kompilatora C++ dostepnego przez `cc::Build` w
-    !!! `build.rs` - `cc` idzie do `[build-dependencies]` (NIE
-    !!! `[dependencies]`, bo dziala TYLKO w trakcie budowy, nie w
-    !!! wygenerowanym binarnym), pisany przez `bit build` po tym
-    !!! pliku (patrz `bit`).
-    let build_deps_section = ""
-    if needs_native_cpp [
-        build_deps_section = "\n[build-dependencies]\ncc = \"1\"\n"
-    ]
-    !! ROZBUDOWA 0.5 ("kompilacja tak dobra jak Zig") - profil `release`:
-    !! `lto = "fat"` + `codegen-units = 1` (pelna optymalizacja miedzymodulowa,
-    !! odpowiednik `-OReleaseFast` Zig), `strip = true` (male binarki),
-    !! `opt-level = 3`. `panic` zostaje domyslne (unwind) - `catch_unwind`/
-    !! hot-reload/pyo3 tego wymagaja. Cross-kompilacja: patrz bit.
-    build_deps_section = build_deps_section + "\n[profile.release]\nopt-level = 3\nlto = \"fat\"\ncodegen-units = 1\nstrip = true\n"
-    !! NOWOSC 0.4 - `[lib]` (cdylib+rlib, `src/lib.rs`) zamiast `[[bin]]`
-    !! (`src/main.rs`) gdy ten crate ma co najmniej jedna funkcje
-    !! `@wasm_export` - patrz `CARGO_TOML_WASM_MID` powyzej i
-    !! `build_project()` nizej (decyduje, czy pisac `src/main.rs` czy
-    !! `src/lib.rs`, dokladnie w parze z ta galezia).
-    if needs_wasm_bindgen [
-        end CARGO_TOML_HEADER + crate_name + CARGO_TOML_WASM_MID + deps_lines + build_deps_section
-    ]
-    !! ROZBUDOWA (ta runda) - `--library`/`TargetLibrary`. Sprawdzane
-    !! PO `needs_wasm_bindgen` celowo: gdy oba sa prawda (projekt ma
-    !! `@wasm_export` I zostal zbudowany z `--library`), wygrywa WASM
-    !! (jego `[lib]` juz i tak zawiera "rlib" obok "cdylib" - patrz
-    !! `CARGO_TOML_WASM_MID` - wiec jest STRICT SUPERSETEM tego, co
-    !! `--library` samo by dalo).
-    if force_library [
-        end CARGO_TOML_HEADER + crate_name + CARGO_TOML_LIBRARY_MID + deps_lines + build_deps_section
-    ]
-    end CARGO_TOML_HEADER + crate_name + CARGO_TOML_MID + crate_name + CARGO_TOML_TAIL + deps_lines + build_deps_section
-]
-
-!!! Wstawia `mod X;` (deklaracje modulow) do `entry_rust` PO ostatniej
-!!! wiodacej linii `//`/`//!`/`#![...]`/pustej - NIGDY przed nia (Rust
-!!! odrzuca atrybuty wewnetrzne, ktore nie sa pierwszymi tokenami w
-!!! pliku - E0753). Bug znaleziony i naprawiony w `project.py` przy
-!!! pierwszej realnej kompilacji `cargo build` wielomodulowego projektu
-!!! w tej sesji (poprzednio niemozliwe bez dostepu do rustc) - ten plik
-!!! implementuje to poprawnie OD RAZU, zamiast powtarzac ten sam blad.
-!!! NAPRAWA (HWDE: E0583 "file not found for module `_hks_inc_*`") -
-!!! `path_prefix` - dla dodatkowej/nazwanej binarki (`--bin-name`) wejscie
-!!! trafia do `src/bin/<nazwa>.rs`, a pliki modulow lezą w `src/`. Samo
-!!! `mod x;` Rust szukalby w `src/bin/x.rs` (a plik tam tez NIE moze lezec -
-!!! Cargo uznalby go za osobna binarke). Dlatego dla takiego wejscia
-!!! emitujemy `#[path = "../x.rs"] mod x;`. Pusty prefiks = stare zachowanie.
-fun insert_mod_declarations(entry_rust: Str, mod_names: List<Str>, path_prefix: Str) -> Str [
-    if mod_names.len() == 0 [
-        end entry_rust
-    ]
-    let mod_header = ""
-    let i = 0
-    let n = mod_names.len()
-    while i < n [
-        if path_prefix.len() > 0 [
-            mod_header = mod_header + "#[path = \"" + path_prefix + mod_names[i] + ".rs\"]\n"
-        ]
-        mod_header = mod_header + "mod " + mod_names[i] + ";\n"
-        i = i + 1
-    ]
-
-    let lines = split_lines_local(entry_rust)
-    let insert_at = 0
-    let j = 0
-    let ln = lines.len()
-    let scanning = true
-    while j < ln and scanning [
-        let line = lines[j]
-        let is_leading = starts_with(line.clone(), "//") or starts_with(line.clone(), "#![") or trim_str(line.clone()) == ""
-        if is_leading [
-            insert_at = j + 1
-        ] else [
-            scanning = false
-        ]
-        j = j + 1
-    ]
-
-    let out_lines: List<Str> = []
-    let k = 0
-    while k < insert_at [
-        out_lines.push(lines[k].clone())
-        k = k + 1
-    ]
-    out_lines.push("")
-    out_lines.push(mod_header)
-    out_lines.push("")
-    while k < ln [
-        out_lines.push(lines[k].clone())
-        k = k + 1
-    ]
-
-    let joined = ""
-    let m = 0
-    let mn = out_lines.len()
-    while m < mn [
-        joined = joined + out_lines[m]
-        if m < mn - 1 [
-            joined = joined + "\n"
-        ]
-        m = m + 1
-    ]
-    end joined
-]
-
-!!! ROZBUDOWA - jak `insert_mod_declarations`, ale wstawia DOWOLNY naglowek
-!!! (np. `use ...;`) PO wiodacych liniach `//`/`#![...]`/pustych (E0753).
-fun insert_raw_header(text: Str, header: Str) -> Str [
-    let lines = split_lines_local(text)
-    let insert_at = 0
-    let j = 0
-    let ln = lines.len()
-    let scanning = true
-    while j < ln and scanning [
-        let line = lines[j]
-        let is_leading = starts_with(line.clone(), "//") or starts_with(line.clone(), "#![") or trim_str(line.clone()) == ""
-        if is_leading [
-            insert_at = j + 1
-        ] else [
-            scanning = false
-        ]
-        j = j + 1
-    ]
-    let joined = ""
-    let k = 0
-    while k < ln [
-        if k == insert_at [
-            joined = joined + header + "\n"
-        ]
-        joined = joined + lines[k]
-        if k < ln - 1 [
-            joined = joined + "\n"
-        ]
-        k = k + 1
-    ]
-    if insert_at >= ln [
-        joined = joined + "\n" + header + "\n"
-    ]
-    end joined
+    end ProjectSignatures(sigs, disc.warnings, programs, opaque)
 ]
 
 fun starts_with(s: Str, prefix: Str) -> Bool [
@@ -1655,19 +846,6 @@ fun starts_with(s: Str, prefix: Str) -> Bool [
         end false
     ]
     end s.slice(0, pn) == prefix
-]
-
-fun trim_str(s: Str) -> Str [
-    let n = s.len()
-    let start = 0
-    while start < n and (s.char_at(start) == " " or s.char_at(start) == "\t") [
-        start = start + 1
-    ]
-    let end_i = n
-    while end_i > start and (s.char_at(end_i - 1) == " " or s.char_at(end_i - 1) == "\t") [
-        end_i = end_i - 1
-    ]
-    end s.slice(start, end_i)
 ]
 
 !!! ============================================================
@@ -1741,229 +919,6 @@ fun os_guard_rust(oses: List<Str>) -> Str [
     end "\n// 0.6 - `use <os:...>`: projekt wspiera tylko: " + str_join(names.clone(), ", ") + "\n#[cfg(not(any(" + str_join(conds, ", ") + ")))]\ncompile_error!(\"hackerc: ten projekt deklaruje `use <os:...>` tylko dla: " + str_join(names, ", ") + " - zbuduj go dla jednego z tych systemow (np. `cargo build --target ...`)\");\n"
 ]
 
-!!! Zapis pliku TYLKO gdy tresc sie zmienila (zachowuje mtime niezmienionych
-!!! plikow -> `cargo` nie przebudowuje crate'a, gdy transpilacja dala identyczny
-!!! wynik). Zwraca `Ok(true)` gdy plik zapisano, `Ok(false)` gdy byl identyczny.
-fun write_file_if_changed(path: Str, content: Str) -> Result<Bool, Str> [
-    match read_file(path.clone()) [
-        Ok(existing) -> [
-            if existing == content [
-                end ok(false)
-            ]
-        ]
-        Err(_e) -> [
-        ]
-    ]
-    match write_file(path, content) [
-        Ok(_w) -> [
-            end ok(true)
-        ]
-        Err(e) -> [
-            end err(e)
-        ]
-    ]
-]
-
-!!! Sol cache'u budowania - zmien przy KAZDEJ zmianie formatu wynikow transpilacji.
-const HKS_CACHE_SALT: Str = "hackerc-0.6-cache-1"
-
-!!! Cache mozna wylaczyc przez `HACKERC_NO_CACHE=1` (CI, debug transpilatora).
-fun build_cache_enabled() -> Bool [
-    end env_var_or("HACKERC_NO_CACHE", "") == ""
-]
-
-!!! Odcisk calego wejscia budowania: wersja formatu + parametry + sciezka i
-!!! tresc KAZDEGO odkrytego pliku (wlacznie z std/core). Identyczny odcisk =
-!!! identyczne wyjscie transpilacji.
-fun build_fingerprint(files: List<DiscoveredFile>, entry: Str, crate_name: Str, force_library: Bool, bin_name: Option<Str>, own_version: Str) -> Str [
-    let acc: Str = HKS_CACHE_SALT + "\n" + entry + "\n" + crate_name + "\n" + own_version + "\n"
-    if force_library [
-        acc = acc + "lib\n"
-    ]
-    match bin_name [
-        Some(bn) -> [
-            acc = acc + "bin:" + bn + "\n"
-        ]
-        None -> [
-        ]
-    ]
-    let i = 0
-    let n = files.len()
-    while i < n [
-        let fpath: Str = files[i].path.clone()
-        !! `DiscoveredFile.source` to TYLKO znacznik ("main"/"std"/...), nie tresc pliku -
-        !! haszujemy tresc czytana z dysku. Plik nieczytelny => brak cache (pusty odcisk).
-        let fhash: Str = ""
-        match read_file(fpath.clone()) [
-            Ok(ftext) -> [
-                fhash = sha256_hex(ftext)
-            ]
-            Err(_fe) -> [
-                end ""
-            ]
-        ]
-        acc = acc + fpath
-        acc = acc + "\n"
-        acc = acc + fhash
-        acc = acc + "\n"
-        i = i + 1
-    ]
-    end sha256_hex(acc)
-]
-
-fun bool_to_flag(b: Bool) -> Str [
-    if b [
-        end "1"
-    ]
-    end "0"
-]
-
-!!! Serializacja `ProjectResult` do prostego formatu "klucz<TAB>wartosc" (jedna linia
-!!! na wartosc; listy = powtorzone klucze) - patrz `load_cached_result`.
-fun serialize_project_result(r: ProjectResult, fp: Str) -> Str [
-    let out = "fp\t" + fp + "\n"
-    out = out + "crate_dir\t" + r.crate_dir.clone() + "\n"
-    out = out + "main_rs\t" + r.main_rs_path.clone() + "\n"
-    out = out + "cargo\t" + r.cargo_toml_path.clone() + "\n"
-    out = out + "pyo3\t" + bool_to_flag(r.needs_pyo3) + "\n"
-    out = out + "njs\t" + bool_to_flag(r.needs_native_js) + "\n"
-    out = out + "sandbox\t" + bool_to_flag(r.needs_sandbox) + "\n"
-    out = out + "hot\t" + bool_to_flag(r.needs_hot_reload) + "\n"
-    out = out + "cpp\t" + bool_to_flag(r.needs_native_cpp) + "\n"
-    out = out + "wasm\t" + bool_to_flag(r.needs_wasm_bindgen) + "\n"
-    let i = 0
-    while i < r.module_files.len() [
-        out = out + "mod\t" + r.module_files[i].clone() + "\n"
-        i = i + 1
-    ]
-    let j = 0
-    while j < r.crates_deps_names.len() [
-        out = out + "cn\t" + r.crates_deps_names[j].clone() + "\n"
-        out = out + "cv\t" + r.crates_deps_versions[j].clone() + "\n"
-        j = j + 1
-    ]
-    match r.extern_links_path.clone() [
-        Some(el) -> [
-            out = out + "links\t" + el + "\n"
-        ]
-        None -> [
-        ]
-    ]
-    end out
-]
-
-!!! Wczytuje wynik poprzedniego budowania, gdy odcisk sie zgadza ORAZ wszystkie
-!!! pliki wyjsciowe nadal istnieja. Inaczej `none()` (pelne budowanie).
-fun load_cached_result(cache_file: Str, fp: Str) -> Option<ProjectResult> [
-    match read_file(cache_file) [
-        Ok(text) -> [
-            let lines = str_split(text, "\n")
-            if lines.len() == 0 [
-                end none()
-            ]
-            if lines[0] != "fp\t" + fp [
-                end none()
-            ]
-            let crate_dir = ""
-            let main_rs = ""
-            let cargo = ""
-            let f_pyo3 = false
-            let f_njs = false
-            let f_sandbox = false
-            let f_hot = false
-            let f_cpp = false
-            let f_wasm = false
-            let mods: List<Str> = []
-            let cn: List<Str> = []
-            let cv: List<Str> = []
-            let links: Option<Str> = none()
-            let i = 1
-            while i < lines.len() [
-                let parts = str_split(lines[i].clone(), "\t")
-                if parts.len() >= 2 [
-                    let key = parts[0].clone()
-                    let val = parts[1].clone()
-                    if key == "crate_dir" [
-                        crate_dir = val
-                    ] elif key == "main_rs" [
-                        main_rs = val
-                    ] elif key == "cargo" [
-                        cargo = val
-                    ] elif key == "pyo3" [
-                        f_pyo3 = val == "1"
-                    ] elif key == "njs" [
-                        f_njs = val == "1"
-                    ] elif key == "sandbox" [
-                        f_sandbox = val == "1"
-                    ] elif key == "hot" [
-                        f_hot = val == "1"
-                    ] elif key == "cpp" [
-                        f_cpp = val == "1"
-                    ] elif key == "wasm" [
-                        f_wasm = val == "1"
-                    ] elif key == "mod" [
-                        mods.push(val)
-                    ] elif key == "cn" [
-                        cn.push(val)
-                    ] elif key == "cv" [
-                        cv.push(val)
-                    ] elif key == "links" [
-                        links = some(val)
-                    ]
-                ]
-                i = i + 1
-            ]
-            if crate_dir == "" or main_rs == "" or cargo == "" [
-                end none()
-            ]
-            if not file_readable(main_rs.clone()) or not file_readable(cargo.clone()) [
-                end none()
-            ]
-            let m = 0
-            while m < mods.len() [
-                if not file_readable(mods[m].clone()) [
-                    end none()
-                ]
-                m = m + 1
-            ]
-            if cn.len() != cv.len() [
-                end none()
-            ]
-            let no_warnings: List<Str> = []
-            end some(ProjectResult(crate_dir, main_rs, mods, cargo, f_pyo3, f_njs, f_sandbox, f_hot, cn, cv, no_warnings, f_cpp, links, f_wasm))
-        ]
-        Err(_e) -> [
-            end none()
-        ]
-    ]
-]
-
-!!! Transpiluje `entry` + rekurencyjnie kazdy modul `std`/`core`/
-!!! `selfhost`, ktory importuje, do PELNEGO crate'a Rust w `out_dir`
-!!! (Cargo.toml + src/). NIE kompiluje (to robi `bit`/`cargo build`).
-!!!
-!!! Tworzy `out_dir + "/src"` SAMO (przez `create_dir`, patrz
-!!! `get <std:fs>` - dodane w tej sesji), parytet z `out_dir.mkdir(
-!!! parents=True, exist_ok=True)` w Pythonie. Jesli tworzenie katalogu
-!!! sie nie uda (np. brak uprawnien), zapis kazdego pliku i tak
-!!! sprobuje samodzielnie i doda `Err` do `warnings`, wiec brak
-!!! twardego przerwania calej budowy.
-!!! ROZBUDOWA (ta runda) - `bin_name`: `none()` = zachowanie
-!!! dotychczasowe (`src/main.rs`/`src/lib.rs` + PELNY, nadpisujacy
-!!! zapis `Cargo.toml`). `some(nazwa)` = multi-binarki (odpowiednik
-!!! Cargo `src/bin/*.rs`) - PISZE do `src/bin/<nazwa>.rs` i DOPISUJE (nie
-!!! nadpisuje) sekcje `[[bin]]` do JUZ ISTNIEJACEGO `Cargo.toml` -
-!!! wywolujacy (`bit build`/`cmd_build` w main.hcs) MUSI wiec
-!!! najpierw zbudowac glowny entry (`cmd/main.hcs`, `bin_name =
-!!! none()`), ktory tworzy `Cargo.toml` od zera, zanim zbuduje
-!!! ktorykolwiek dodatkowy `cmd/bin/*.hcs` z `bin_name = some(...)`.
-!!! ROZBUDOWA (ta runda, patrz docs/MULTI_VERSION.md) - dwa nowe,
-!!! OPCJONALNE-w-praktyce parametry na koncu: `own_version` (domyslnie
-!!! `"0.4"`, patrz `VERSION` w main.hcs) i `version_binaries` (domyslnie
-!!! `dict()` - brak delegacji, stare zachowanie bez zmian). Wypelniane
-!!! przez `bit build` (patrz `bit`) przez
-!!! `hackerc build --version-map wersja1=sciezka1;wersja2=sciezka2`.
-
 !!! NOWOSC (naprawa E0601 przy budowie samej biblioteki) - czy PROGRAM
 !!! (plik wejsciowy) deklaruje funkcje `main` na najwyzszym poziomie.
 fun program_has_main(p: Program) -> Bool [
@@ -2005,13 +960,6 @@ fun build_project(entry: Str, out_dir: Str, libs_root: Option<Str>, bootstrap_ro
         ]
     ]
     let br = bootstrap_root
-    match br.clone() [
-        Some(_v) -> [
-        ]
-        None -> [
-            br = find_bootstrap_root(entry.clone())
-        ]
-    ]
     let vr = bit_root
     match vr.clone() [
         Some(_v) -> [
