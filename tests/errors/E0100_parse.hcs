@@ -1,0 +1,7 @@
+enum Kolor [
+    Czerwony
+]
+fun main() [
+    let k = Kolor::Czerwony
+    log("x")
+]
