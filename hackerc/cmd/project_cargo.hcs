@@ -1,0 +1,295 @@
+include <async_rt>
+include <ast_nodes>
+include <parser>
+include <codegen>
+include <transpiler>
+include <hlib>
+get <std:io> import <file_readable>
+get <std:env> import <env_var_or>
+get <std:string> import <str_join::str_split::str_trim::str_starts_with::str_replace::str_contains>
+include <project>
+
+const CARGO_TOML_HEADER: Str = "[package]\nname = \""
+const CARGO_TOML_MID: Str = "\"\nversion = \"0.0.1\"\nedition = \"2021\"\n\n[[bin]]\nname = \""
+const CARGO_TOML_TAIL: Str = "\"\npath = \"src/main.rs\"\n\n[dependencies]\n"
+!! NOWOSC 0.4 - wariant `[lib]` (cdylib+rlib) zamiast `[[bin]]`, dla
+!! `@wasm_export`/`bit build --wasm` (patrz `cargo_toml_text()` nizej
+!! i `bit`). "rlib" obok "cdylib" pozwala TEZ uzyc
+!! tego samego crate'a jako zwyklej zaleznosci Rust (np. w testach
+!! poza wasm) - "cdylib" samo jest wymagane przez `wasm-bindgen`. Bez
+!! `name = "..."` (w odroznieniu od `[[bin]]` wyzej) - Cargo domyslnie
+!! nazywa `[lib]` jak `[package]` (z myslnikami zamienionymi na `_`),
+!! wiec crate_name jest tu potrzebny TYLKO RAZ (w `[package] -> name`).
+const CARGO_TOML_WASM_MID: Str = "\"\nversion = \"0.0.1\"\nedition = \"2021\"\n\n[lib]\ncrate-type = [\"cdylib\", \"rlib\"]\npath = \"src/lib.rs\"\n\n[dependencies]\n"
+
+!! ROZBUDOWA (ta runda) - `[lib]` z SAMYM "rlib" (bez "cdylib"), dla
+!! `bit build --library` (`TargetLibrary`, patrz
+!! `bit`). W odroznieniu od wariantu WASM wyzej, to
+!! NIE jest przeznaczone do zaladowania jako biblioteka dynamiczna z
+!! innego jezyka - to zwykly crate Rust-owy, docelowo konsumowany przez
+!! inny crate Rust przez `get <work:czlonek>` (patrz docs/SYNTAX.md) -
+!! stad tylko "rlib".
+const CARGO_TOML_LIBRARY_MID: Str = "\"\nversion = \"0.0.1\"\nedition = \"2021\"\n\n[lib]\ncrate-type = [\"rlib\"]\npath = \"src/lib.rs\"\n\n[dependencies]\n"
+
+!!! NOWOSC (0.2) - features crate'ow w `get <crates:...>`.
+!!! Skladnia: `get <crates:nazwa::wersja+feature1+feature2>` - czesc po
+!!! pierwszym `+` to lista features Cargo, np.
+!!! `get <crates:cranelift-codegen::0.116+all-arch>` daje
+!!! `cranelift-codegen = { version = "0.116", features = ["all-arch"] }`.
+!!! Bez `+` zostaje zwykle `nazwa = "wersja"` (zachowanie bez zmian).
+fun crate_dep_line(name: Str, version: Str) -> Str [
+    if not str_contains(version.clone(), "+") [
+        end name + " = \"" + version + "\"\n"
+    ]
+    let parts = str_split(version, "+")
+    let feats = ""
+    let k = 1
+    while k < parts.len() [
+        if k > 1 [
+            feats = feats + ", "
+        ]
+        feats = feats + "\"" + parts[k].clone() + "\""
+        k = k + 1
+    ]
+    end name + " = { version = \"" + parts[0].clone() + "\", features = [" + feats + "] }\n"
+]
+
+
+fun cargo_toml_text(crate_name: Str, needs_pyo3: Bool, needs_native_js: Bool, needs_sandbox: Bool, needs_hot_reload: Bool, needs_native_cpp: Bool, needs_wasm_bindgen: Bool, force_library: Bool, deps_names: List<Str>, deps_versions: List<Str>, needs_native_java: Bool, needs_sha256: Bool) -> Str [
+    let deps_lines = ""
+    !!! 0.6: wbudowane zaleznosci (pyo3/rquickjs/libc/libloading/wasm-bindgen/jni)
+    !!! NIE sa dopisywane, gdy ten sam crate przyszedl juz z `get <crates:...>`
+    !!! (np. `std:term` deklaruje `libc`, a `$ ... $` tez potrzebuje `libc`) -
+    !!! inaczej Cargo konczy sie "duplicate key". Zaleznosc z `get` ma pierwszenstwo
+    !!! (dla `pyo3` musi sama zawierac feature `auto-initialize`).
+    if needs_pyo3 and not list_contains_str(deps_names, "pyo3") [
+        deps_lines = deps_lines + "pyo3 = { version = \"0.22\", features = [\"auto-initialize\"] }\n"
+    ]
+    if needs_native_js and not list_contains_str(deps_names, "rquickjs") [
+        deps_lines = deps_lines + "rquickjs = \"0.6\"\n"
+    ]
+    if needs_sandbox and not list_contains_str(deps_names, "libc") [
+        deps_lines = deps_lines + "libc = \"0.2\"\n"
+    ]
+    if needs_hot_reload and not list_contains_str(deps_names, "libloading") [
+        deps_lines = deps_lines + "libloading = \"0.8\"\n"
+    ]
+    !! NOWOSC 0.4 - `wasm-bindgen` dla `@wasm_export` (patrz
+    !! `CARGO_TOML_WASM_MID` powyzej i `bit`, gdzie
+    !! `bit build --wasm` faktycznie kompiluje ten crate na
+    !! `wasm32-unknown-unknown`).
+    if needs_wasm_bindgen and not list_contains_str(deps_names, "wasm-bindgen") [
+        deps_lines = deps_lines + "wasm-bindgen = \"0.2\"\n"
+    ]
+    !! ROZBUDOWA (ta runda, patrz docs/JAVA.md) - `jni` dla `native
+    !! {java}(...)` - w [dependencies] (nie [build-dependencies], w
+    !! odroznieniu od `cc` przy C++) - embedded JVM zyje W RUNTIME
+    !! skompilowanej binarki, nie tylko podczas budowania. Feature
+    !! "invocation" wlacza tworzenie JVM z poziomu Rusta
+    !! (`JavaVM::new`) - bez niej crate `jni` obsluguje tylko
+    !! ODWROTNY kierunek (Java->Rust, `#[no_mangle] extern "system"
+    !! fn Java_...`), ktory NIE jest tym, czego potrzebuje `native
+    !! {java}(...)` (Rust->Java).
+    if needs_native_java and not list_contains_str(deps_names, "jni") [
+        deps_lines = deps_lines + "jni = { version = \"0.21\", features = [\"invocation\"] }\n"
+    ]
+    !! `sha256_hex(...)` - `sha2`/`hex` dodawane tylko gdy projekt z niego korzysta.
+    !! Gdy projekt sam deklaruje `get <crates:sha2...>`, nie dublujemy wpisu (TOML odrzuca zduplikowane klucze).
+    if needs_sha256 and not list_contains_str(deps_names, "sha2") [
+        deps_lines = deps_lines + "sha2 = \"0.10\"\n"
+    ]
+    if needs_sha256 and not list_contains_str(deps_names, "hex") [
+        deps_lines = deps_lines + "hex = \"0.4\"\n"
+    ]
+    let i = 0
+    let n = deps_names.len()
+    while i < n [
+        !!! `ed25519-dalek` - programy uzytkownika wolajace
+        !!! `SigningKey::generate(&mut OsRng)`, ktore w wersji 2.x
+        !!! jest schowane za opcjonalnym feature'em `rand_core`
+        !!! (`#[cfg(any(test, feature = "rand_core"))]` w
+        !!! signing.rs) - bez tego `cargo build` konczy sie
+        !!! `E0599: no function or associated item named 'generate'`.
+        !!! `ureq` (`get <std:http>`, `libs/std/lib/http.hcs`) - domyslnie
+        !!! (feature "tls") uzywa `webpki-roots`, czyli migawki
+        !!! zaufanych CA WBUDOWANEJ w binarke W CHWILI KOMPILACJI - na
+        !!! systemie z inna (np. starsza, przypieta pod stary `rustc`
+        !!! przy budowaniu samego hackerc/bit) wersja `rustls`/
+        !!! `webpki-roots` niz ta, ktorej Cargo akurat uzyje, zdarza sie
+        !!! `invalid peer certificate: UnknownIssuer` mimo poprawnego,
+        !!! aktualnego systemowego magazynu CA (zweryfikowane w praktyce
+        !!! przy `bit install` na GitHub). Feature "native-certs" przelacza na
+        !!! `rustls-native-certs` (systemowy magazyn CA, zawsze
+        !!! aktualny wzgledem dystrybucji) - bezpieczniejszy domyslny
+        !!! wybor dla WSZYSTKICH uzytkownikow `get <std:http>`
+        !!! (pypi/crates/npm/jsr/bit), nie tylko obejscie na
+        !!! potrzeby jednego srodowiska.
+        if deps_names[i] == "ureq" [
+            deps_lines = deps_lines + deps_names[i] + " = { version = \"" + deps_versions[i] + "\", features = [\"native-certs\"] }\n"
+        ] elif deps_names[i] == "tokio" [
+            !!! 0.6: dla crate'ow wasm (`needs_wasm_bindgen`) tokio dostaje ("rt", "sync", "time"),
+            !!! bo `rt-multi-thread` nie jest wspierane na wasm32 (compile_error! w tokio);
+            !!! poza wasm - wielowatkowy runtime jak dotad.
+            let tokio_rt = "rt-multi-thread"
+            if needs_wasm_bindgen [
+                tokio_rt = "rt"
+            ]
+            deps_lines = deps_lines + "tokio = { version = \"" + deps_versions[i] + "\", features = [\"" + tokio_rt + "\", \"sync\", \"time\"] }\n"
+        ] elif deps_names[i] == "ed25519-dalek" [
+            deps_lines = deps_lines + deps_names[i] + " = { version = \"" + deps_versions[i] + "\", features = [\"rand_core\"] }\n"
+        ] elif deps_names[i] == "serde" or deps_names[i] == "clap" [
+            !! PATCH (port Hacker Lang): feature "derive" jak w oryg. workspace Cargo.toml
+            deps_lines = deps_lines + deps_names[i] + " = { version = \"" + deps_versions[i] + "\", features = [\"derive\"] }\n"
+        ] elif deps_names[i] == "tracing-subscriber" [
+            deps_lines = deps_lines + deps_names[i] + " = { version = \"" + deps_versions[i] + "\", features = [\"env-filter\"] }\n"
+        ] elif deps_names[i] == "nix" [
+            deps_lines = deps_lines + deps_names[i] + " = { version = \"" + deps_versions[i] + "\", features = [\"user\"] }\n"
+        ] elif deps_names[i] == "cranelift-codegen" and not str_contains(deps_versions[i].clone(), "+") [
+            deps_lines = deps_lines + deps_names[i] + " = { version = \"" + deps_versions[i] + "\", features = [\"all-arch\"] }\n"
+        ] else [
+            deps_lines = deps_lines + crate_dep_line(deps_names[i].clone(), deps_versions[i].clone())
+        ]
+        i = i + 1
+    ]
+    !!! ZMIANA 0.3 - `native` `{C++}` `[ ... ]` (patrz `codegen.hcs::gen_native`)
+    !!! wymaga kompilatora C++ dostepnego przez `cc::Build` w
+    !!! `build.rs` - `cc` idzie do `[build-dependencies]` (NIE
+    !!! `[dependencies]`, bo dziala TYLKO w trakcie budowy, nie w
+    !!! wygenerowanym binarnym), pisany przez `bit build` po tym
+    !!! pliku (patrz `bit`).
+    let build_deps_section = ""
+    if needs_native_cpp [
+        build_deps_section = "\n[build-dependencies]\ncc = \"1\"\n"
+    ]
+    !! ROZBUDOWA 0.5 ("kompilacja tak dobra jak Zig") - profil `release`:
+    !! `lto = "fat"` + `codegen-units = 1` (pelna optymalizacja miedzymodulowa,
+    !! odpowiednik `-OReleaseFast` Zig), `strip = true` (male binarki),
+    !! `opt-level = 3`. `panic` zostaje domyslne (unwind) - `catch_unwind`/
+    !! hot-reload/pyo3 tego wymagaja. Cross-kompilacja: patrz bit.
+    build_deps_section = build_deps_section + "\n[profile.release]\nopt-level = 3\nlto = \"fat\"\ncodegen-units = 1\nstrip = true\n"
+    !! NOWOSC 0.4 - `[lib]` (cdylib+rlib, `src/lib.rs`) zamiast `[[bin]]`
+    !! (`src/main.rs`) gdy ten crate ma co najmniej jedna funkcje
+    !! `@wasm_export` - patrz `CARGO_TOML_WASM_MID` powyzej i
+    !! `build_project()` nizej (decyduje, czy pisac `src/main.rs` czy
+    !! `src/lib.rs`, dokladnie w parze z ta galezia).
+    if needs_wasm_bindgen [
+        end CARGO_TOML_HEADER + crate_name + CARGO_TOML_WASM_MID + deps_lines + build_deps_section
+    ]
+    !! ROZBUDOWA (ta runda) - `--library`/`TargetLibrary`. Sprawdzane
+    !! PO `needs_wasm_bindgen` celowo: gdy oba sa prawda (projekt ma
+    !! `@wasm_export` I zostal zbudowany z `--library`), wygrywa WASM
+    !! (jego `[lib]` juz i tak zawiera "rlib" obok "cdylib" - patrz
+    !! `CARGO_TOML_WASM_MID` - wiec jest STRICT SUPERSETEM tego, co
+    !! `--library` samo by dalo).
+    if force_library [
+        end CARGO_TOML_HEADER + crate_name + CARGO_TOML_LIBRARY_MID + deps_lines + build_deps_section
+    ]
+    end CARGO_TOML_HEADER + crate_name + CARGO_TOML_MID + crate_name + CARGO_TOML_TAIL + deps_lines + build_deps_section
+]
+
+!!! Wstawia `mod X;` (deklaracje modulow) do `entry_rust` PO ostatniej
+!!! wiodacej linii `//`/`//!`/`#![...]`/pustej - NIGDY przed nia (Rust
+!!! odrzuca atrybuty wewnetrzne, ktore nie sa pierwszymi tokenami w
+!!! pliku - E0753). Bug znaleziony i naprawiony w wersji w Pythonie przy
+!!! pierwszej realnej kompilacji `cargo build` wielomodulowego projektu
+!!! w tej sesji (poprzednio niemozliwe bez dostepu do rustc) - ten plik
+!!! implementuje to poprawnie OD RAZU, zamiast powtarzac ten sam blad.
+!!! NAPRAWA (HWDE: E0583 "file not found for module `_hks_inc_*`") -
+!!! `path_prefix` - dla dodatkowej/nazwanej binarki (`--bin-name`) wejscie
+!!! trafia do `src/bin/<nazwa>.rs`, a pliki modulow lezą w `src/`. Samo
+!!! `mod x;` Rust szukalby w `src/bin/x.rs` (a plik tam tez NIE moze lezec -
+!!! Cargo uznalby go za osobna binarke). Dlatego dla takiego wejscia
+!!! emitujemy `#[path = "../x.rs"] mod x;`. Pusty prefiks = stare zachowanie.
+fun insert_mod_declarations(entry_rust: Str, mod_names: List<Str>, path_prefix: Str) -> Str [
+    if mod_names.len() == 0 [
+        end entry_rust
+    ]
+    let mod_header = ""
+    let i = 0
+    let n = mod_names.len()
+    while i < n [
+        if path_prefix.len() > 0 [
+            mod_header = mod_header + "#[path = \"" + path_prefix + mod_names[i] + ".rs\"]\n"
+        ]
+        mod_header = mod_header + "mod " + mod_names[i] + ";\n"
+        i = i + 1
+    ]
+
+    let lines = split_lines_local(entry_rust)
+    let insert_at = 0
+    let j = 0
+    let ln = lines.len()
+    let scanning = true
+    while j < ln and scanning [
+        let line = lines[j]
+        let is_leading = starts_with(line.clone(), "//") or starts_with(line.clone(), "#![") or trim_str(line.clone()) == ""
+        if is_leading [
+            insert_at = j + 1
+        ] else [
+            scanning = false
+        ]
+        j = j + 1
+    ]
+
+    let out_lines: List<Str> = []
+    let k = 0
+    while k < insert_at [
+        out_lines.push(lines[k].clone())
+        k = k + 1
+    ]
+    out_lines.push("")
+    out_lines.push(mod_header)
+    out_lines.push("")
+    while k < ln [
+        out_lines.push(lines[k].clone())
+        k = k + 1
+    ]
+
+    let joined = ""
+    let m = 0
+    let mn = out_lines.len()
+    while m < mn [
+        joined = joined + out_lines[m]
+        if m < mn - 1 [
+            joined = joined + "\n"
+        ]
+        m = m + 1
+    ]
+    end joined
+]
+
+!!! ROZBUDOWA - jak `insert_mod_declarations`, ale wstawia DOWOLNY naglowek
+!!! (np. `use ...;`) PO wiodacych liniach `//`/`#![...]`/pustych (E0753).
+fun insert_raw_header(text: Str, header: Str) -> Str [
+    let lines = split_lines_local(text)
+    let insert_at = 0
+    let j = 0
+    let ln = lines.len()
+    let scanning = true
+    while j < ln and scanning [
+        let line = lines[j]
+        let is_leading = starts_with(line.clone(), "//") or starts_with(line.clone(), "#![") or trim_str(line.clone()) == ""
+        if is_leading [
+            insert_at = j + 1
+        ] else [
+            scanning = false
+        ]
+        j = j + 1
+    ]
+    let joined = ""
+    let k = 0
+    while k < ln [
+        if k == insert_at [
+            joined = joined + header + "\n"
+        ]
+        joined = joined + lines[k]
+        if k < ln - 1 [
+            joined = joined + "\n"
+        ]
+        k = k + 1
+    ]
+    if insert_at >= ln [
+        joined = joined + "\n" + header + "\n"
+    ]
+    end joined
+]
