@@ -1,12 +1,9 @@
-get <crates:tar::0.4>
-get <crates:zstd::0.13>
-get <crates:sha2::0.10>
 get <std:string> import <str_trim::str_starts_with::str_ends_with::str_contains::str_join>
 get <std:fs> import <list_dir_or_empty::copy_file_ok::create_dir_ok::remove_dir_all_ok>
 get <std:json> import <JsonValue::JsonEntry::json_parse::json_stringify>
 
 !!! hlib_bind.hcs - polowka IMPORTUJACA mostu C-ABI (czysty HackerScript; zastepuje dawne `hlib_bind.rs`, ktory byl
-!!! wklejany do bloku `native {Rust}` w `hlib.hcs` przez `scripts/ffi_splice.py` - tamten mechanizm juz nie istnieje).
+!!! wklejany do bloku `native {Rust}` w `hlib.hcs` przez osobny skrypt - tego mechanizmu juz nie ma).
 !!!
 !!! Zamienia `exports` obcego `.hlib` z fasada (kazdy eksport ma symbol `api`; patrz docs/HLIB_FORMAT.md sekcje 10/11)
 !!! w stub HackerScript, ktory
@@ -15,7 +12,7 @@ get <std:json> import <JsonValue::JsonEntry::json_parse::json_stringify>
 !!!   * definiuje typowany wrapper `fun nazwa(...)` dla kazdego eksportu (Str <-> C-string w bloku natywnym stubu),
 !!!   * definiuje konwersje list/Option dla kazdego uchwytu `Arr_T` / `Opt_T`.
 !!!
-!!! Jedyny kod natywny w tym pliku to dwa male helpery I/O (`hbd_unpack`, `hbd_sha256_file`) - parsowanie JSON
+!!! Jedyny kod natywny w tym pliku to maly helper `hks_bind_target` - parsowanie JSON
 !!! (`std:json`), wybor artefaktu, cache i generowanie stubow sa HackerScriptem. Testy: `tests/ffi` (`hackerc/cmd`
 !!! nie zawiera juz zadnych zrodel Rust do wklejania).
 
@@ -33,52 +30,18 @@ struct HbStub [
 
 !!! ---------- natywne helpery I/O ----------
 
-!!! Rozpakowuje `.hlib` (zstd + tar) do `dest_dir`. Wpisy ze sciezka absolutna albo z `..` sa POMIJANE (ochrona
-!!! przed path traversal); zwraca `false`, gdy archiwum jest nieczytelne.
+!!! Rozpakowuje `.hlib` do `dest_dir` przez biblioteke hlib (weryfikacja STRICT: sumy, struktura, sciezki `..`/absolutne, limity);
+!!! `false`, gdy archiwum jest nieczytelne albo nie przechodzi weryfikacji.
 fun hbd_unpack(hlib_path: Str, dest_dir: Str) -> Bool [
-    !! HACKERC_HLIB: rozpakowanie przez CLI `hlib extract` (weryfikuje STRICT przed rozpakowaniem)
-    if ui_hlib_on() [ end hlib_emb_extract(hlib_path, dest_dir) ]
-    let cli = hlib_cli_bin()
-    if cli != "" [ end hlib_cli_ok(cli, ["extract", hlib_path, "--into", dest_dir]) ]
-    let ok = false
-    native {Rust} [
-        match std::fs::read(&hlib_path).ok().and_then(|c| zstd::stream::decode_all(c.as_slice()).ok()) {
-            None => {}
-            Some(tar_bytes) => {
-                let mut archive = tar::Archive::new(tar_bytes.as_slice());
-                if let Ok(entries) = archive.entries() {
-                    ok = true;
-                    for entry in entries.flatten() {
-                        let mut e = entry;
-                        let rel = match e.path() { Ok(p) => p.to_path_buf(), Err(_) => continue };
-                        let safe = rel.components().all(|c| matches!(c, std::path::Component::Normal(_)));
-                        if !safe || !e.header().entry_type().is_file() { continue; }
-                        let dest = std::path::Path::new(&dest_dir).join(&rel);
-                        if let Some(parent) = dest.parent() { let _ = std::fs::create_dir_all(parent); }
-                        let mut buf = Vec::new();
-                        use std::io::Read;
-                        let _ = e.read_to_end(&mut buf);
-                        let _ = std::fs::write(&dest, &buf);
-                    }
-                }
-            }
-        }
-    ]
-    end ok
+    let e = ui_hlib_extract(hlib_path.clone(), dest_dir, "")
+    if e == "" [ end true ]
+    elog("hlib: " + hlib_path + ": " + e)
+    end false
 ]
 
 !!! SHA-256 pliku jako hex (pusty string, gdy pliku nie da sie odczytac).
 fun hbd_sha256_file(path: Str) -> Str [
-    let sum = ""
-    native {Rust} [
-        use sha2::Digest;
-        if let Ok(data) = std::fs::read(&path) {
-            let mut h = sha2::Sha256::new();
-            h.update(&data);
-            sum = h.finalize().iter().map(|b| format!("{:02x}", b)).collect::<String>();
-        }
-    ]
-    end sum
+    end ui_hlib_sha256_file(path)
 ]
 
 !!! Triple programu, ktory jest kompilowany: HKS_TARGET_TRIPLE (ustawia `bit` przy cross-buildach) albo host.
