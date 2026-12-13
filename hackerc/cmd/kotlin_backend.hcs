@@ -6,7 +6,9 @@ get <std:string> import <str_contains>
 struct KtGen [
     lines: List<Str>,
     indent: Int,
-    errors: List<Str>
+    errors: List<Str>,
+    receiver: Str,
+    variants: Dict<Str, Str>
 ]
 
 fun kt_type(t: TypeRef) -> Str [
@@ -132,6 +134,21 @@ fun kt_method_text(callee: Expr, args: List<Expr>) -> Str [
     ]
 ]
 
+fun kt_path(nm: Str) -> Str [
+    let out = ""
+    let i = 0
+    while i < nm.len() [
+        if nm.char_at(i) == ":" and i + 1 < nm.len() and nm.char_at(i + 1) == ":" [
+            out = out + "."
+            i = i + 2
+        ] else [
+            out = out + nm.char_at(i)
+            i = i + 1
+        ]
+    ]
+    end out
+]
+
 fun kt_join(items: List<Expr>) -> Str [
     let out = ""
     let i = 0
@@ -178,7 +195,7 @@ fun kt_call(callee: Expr, args: List<Expr>) -> Str [
         end "null"
     ]
     if name != "" [
-        end name + "(" + kt_join(args) + ")"
+        end kt_path(name) + "(" + kt_join(args) + ")"
     ]
     let mt = kt_method_text(callee.clone(), args.clone())
     if mt != "" [
@@ -209,7 +226,11 @@ fun kt_expr(e: Expr) -> Str [
             end "null"
         ]
         IdentExpr(nm) -> [
-            end nm
+            !! 0.7: `self` -> `this` (metody jako funkcje rozszerzajace), `Enum::Wariant` -> `Enum.Wariant`
+            if nm == "self" [
+                end "this"
+            ]
+            end kt_path(nm)
         ]
         ListLit(items) -> [
             end "mutableListOf(" + kt_join(items) + ")"
@@ -274,6 +295,9 @@ fun kt_expr(e: Expr) -> Str [
             end op + kt_expr(operand)
         ]
         Call(callee, args) -> [
+            if expr_as_ident_name(callee.clone()) == "__fmt" [
+                end "__HKS_KT_UNSUPPORTED__"
+            ]
             end kt_call(callee, args)
         ]
         Index(target, idx) -> [
@@ -329,7 +353,11 @@ impl KtGen [
         let i = 0
         while i < params.len() [
             let p = params[i].clone()
-            if i > 0 [
+            if p.name == "self" [
+                i = i + 1
+                continue
+            ]
+            if out != "" [
                 out = out + ", "
             ]
             out = out + p.name.clone() + ": " + kt_type_opt(p.type_ref.clone())
@@ -372,7 +400,15 @@ impl KtGen [
                 self.emit(kt_expr(target) + " " + op + " " + kt_expr(value))
             ]
             FunDecl(name, params, ret, body, is_pub, tparams, is_async) -> [
+                let recv = self.receiver
+                self.receiver = ""
+                if recv != "" and (params.len() == 0 or params[0].name != "self") [
+                    self.fail("funkcja asocjowana `" + recv + "::" + name.clone() + "` (bez `self`)")
+                ]
                 let head = "fun " + name.clone() + "(" + self.params_text(params) + ")"
+                if recv != "" [
+                    head = "fun " + recv + "." + name.clone() + "(" + self.params_text(params) + ")"
+                ]
                 let rt = kt_type_opt(ret.clone())
                 if rt != "" [
                     head = head + ": " + rt
@@ -461,25 +497,63 @@ impl KtGen [
                 let tmp = "__m" + self.indent.to_string()
                 self.emit("val " + tmp + " = " + kt_expr(subject))
                 let i = 0
+                let opened = false
                 while i < arms.len() [
                     let arm = arms[i].clone()
+                    let cond = ""
+                    let binds: List<Str> = []
                     if arm.variant == "Some" [
-                        self.emit("if (" + tmp + " != null) {")
-                        self.indent = self.indent + 1
+                        cond = tmp + " != null"
                         if arm.binds.len() > 0 [
-                            self.emit("val " + arm.binds[0].clone() + " = " + tmp)
+                            binds.push("val " + arm.binds[0].clone() + " = " + tmp)
                         ]
-                        self.indent = self.indent - 1
-                        self.block(arm.body.clone())
-                        self.emit("}")
                     ] elif arm.variant == "None" [
-                        self.emit("if (" + tmp + " == null) {")
-                        self.block(arm.body.clone())
-                        self.emit("}")
+                        cond = tmp + " == null"
+                    ] elif arm.variant == "_" [
+                        cond = ""
                     ] else [
-                        self.fail("`match` na wariancie '" + arm.variant.clone() + "' (tylko Some/None)")
+                        match self.variants.fetch(arm.variant.clone()) [
+                            Some(en) -> [
+                                cond = tmp + " is " + en + "." + arm.variant.clone()
+                                let bi = 0
+                                while bi < arm.binds.len() [
+                                    if arm.binds[bi] != "_" [
+                                        binds.push("val " + arm.binds[bi].clone() + " = " + tmp + ".f" + bi.to_string())
+                                    ]
+                                    bi = bi + 1
+                                ]
+                            ]
+                            None -> [
+                                self.fail("`match` na nieznanym wariancie '" + arm.variant.clone() + "'")
+                            ]
+                        ]
                     ]
+                    let lead = "if ("
+                    if opened [
+                        lead = "} else if ("
+                    ]
+                    if cond == "" [
+                        if opened [
+                            self.emit("} else {")
+                        ] else [
+                            self.emit("run {")
+                        ]
+                    ] else [
+                        self.emit(lead + cond + ") {")
+                    ]
+                    opened = true
+                    self.indent = self.indent + 1
+                    let bk = 0
+                    while bk < binds.len() [
+                        self.emit(binds[bk].clone())
+                        bk = bk + 1
+                    ]
+                    self.indent = self.indent - 1
+                    self.block(arm.body.clone())
                     i = i + 1
+                ]
+                if opened [
+                    self.emit("}")
                 ]
             ]
             GetImportStmt(src, nm, ver, det) -> [
@@ -496,10 +570,44 @@ impl KtGen [
             GcPragma(g) -> [
             ]
             EnumDecl(nm, vs, ds) -> [
-                self.fail("`enum " + nm + "`")
+                self.emit("sealed class " + nm.clone() + " {")
+                self.indent = self.indent + 1
+                let vi = 0
+                while vi < vs.len() [
+                    let v = vs[vi].clone()
+                    self.variants.insert(v.name.clone(), nm.clone())
+                    if v.fields.len() == 0 [
+                        self.emit("object " + v.name.clone() + " : " + nm.clone() + "()")
+                    ] else [
+                        let fl = ""
+                        let fi = 0
+                        while fi < v.fields.len() [
+                            if fi > 0 [
+                                fl = fl + ", "
+                            ]
+                            fl = fl + "val f" + fi.to_string() + ": " + kt_type(v.fields[fi].clone())
+                            fi = fi + 1
+                        ]
+                        self.emit("data class " + v.name.clone() + "(" + fl + ") : " + nm.clone() + "()")
+                    ]
+                    vi = vi + 1
+                ]
+                self.indent = self.indent - 1
+                self.emit("}")
             ]
             ImplDecl(nm, ms, ds) -> [
-                self.fail("`impl " + nm + "`")
+                let impl_name: Str = nm.clone()
+                if tp_trait_of(ds.clone()) != "" or (impl_name.len() > 7 and impl_name.slice(0, 7) == "@trait:") [
+                    self.fail("`trait`/`impl Trait for` (interfejsy)")
+                ] else [
+                    let mi = 0
+                    while mi < ms.len() [
+                        self.receiver = nm.clone()
+                        self.stmt(ms[mi].clone())
+                        self.receiver = ""
+                        mi = mi + 1
+                    ]
+                ]
             ]
             RegionBlock(sigs) -> [
                 self.fail("`region [ ... ]` (FFI)")
@@ -542,7 +650,7 @@ fun kt_prelude(body: Str) -> Str [
 !!! Punkt wejscia: `Program` -> tekst `Main.kt` albo blad (lista nieobslugiwanych
 !!! konstrukcji, po jednej w linii).
 fun transpile_kotlin(prog: Program) -> Result<Str, Str> [
-    let g = KtGen([], 0, [])
+    let g = KtGen([], 0, [], "", dict())
     let i = 0
     while i < prog.body.len() [
         g.stmt(prog.body[i].clone())
@@ -558,6 +666,26 @@ fun transpile_kotlin(prog: Program) -> Result<Str, Str> [
         end err(msg)
     ]
     let body = ""
+    let imports = ""
+    !! warianty enum sa uzywane bez prefiksu (`Circle(1)`, `Empty`) - import nazw z klasy
+    let seen: Dict<Str, Bool> = dict()
+    let vkeys: List<Str> = g.variants.keys()
+    let vk = 0
+    while vk < vkeys.len() [
+        let en: Str = ""
+        match g.variants.fetch(vkeys[vk].clone()) [
+            Some(x) -> [
+                en = x.clone()
+            ]
+            None -> [
+            ]
+        ]
+        if en != "" and not seen.contains(en.clone()) [
+            seen.insert(en.clone(), true)
+            imports = imports + "import " + en + ".*\n"
+        ]
+        vk = vk + 1
+    ]
     let j = 0
     while j < g.lines.len() [
         body = body + g.lines[j].clone() + "\n"
@@ -568,5 +696,5 @@ fun transpile_kotlin(prog: Program) -> Result<Str, Str> [
     if str_contains(body.clone(), "__HKS_KT_UNSUPPORTED__") [
         end err("backend Kotlin: program zawiera wyrazenie, ktore nie ma jeszcze odpowiednika w Kotlinie (patrz docs/KOTLIN.md)\n")
     ]
-    end ok("// Wygenerowane przez hackerc (use <lang:kotlin>, eksperymentalne)\n\n" + kt_prelude(body.clone()) + body)
+    end ok("// Wygenerowane przez hackerc (use <lang:kotlin>, eksperymentalne)\n\n" + imports + kt_prelude(body.clone()) + body)
 ]
