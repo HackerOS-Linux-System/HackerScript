@@ -1,0 +1,12 @@
+enum Kolor [
+    Czerwony,
+    Zielony
+]
+fun main() [
+    let k = Czerwony
+    match k [
+        Czerwony -> [
+            log("c")
+        ]
+    ]
+]
