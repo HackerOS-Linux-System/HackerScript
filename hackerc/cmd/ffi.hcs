@@ -278,7 +278,7 @@ fun ffi_build_hlib(src: Str, out_hlib: Str, lib_name: Str, lib_version: Str, sig
 
     !!! AST calego projektu (jak Discovery w build_project)
     let disc = Discovery([], dict(), [], own_version, dict())
-    disc.resolve(src.clone(), find_libs_root(src.clone()), find_bootstrap_root(src.clone()), find_bit_cache_root(src.clone()))
+    disc.resolve(src.clone(), find_libs_root(src.clone()), none(), find_bit_cache_root(src.clone()))
     let bodies: List<Stmt> = []
     let fi = 0
     while fi < disc.files.len() [
@@ -365,7 +365,7 @@ fun ffi_build_hlib(src: Str, out_hlib: Str, lib_name: Str, lib_version: Str, sig
     if triple == "" [
         triple = ffi_host_triple()
     ]
-    let packed = hlib_build_ex(src.clone(), "", out_hlib.clone(), lib_name.clone(), lib_version.clone(), sign_key_path.clone(), res.static_lib_path.clone(), triple, res.link_libs.clone(), exports_json.clone())
+    let packed = hlib_build_ex(src.clone(), "", out_hlib.clone(), lib_name.clone(), lib_version.clone(), sign_key_path.clone(), res.static_lib_path.clone(), triple, res.link_libs.clone(), exports_json.clone(), own_version.clone())
     if not keep_dir [
         let _rm = remove_dir_all_quiet(tmp.clone())
     ]
