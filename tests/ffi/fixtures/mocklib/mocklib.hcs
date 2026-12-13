@@ -1,4 +1,4 @@
-using <0.6>
+using <0.7>
 
 !!! mocklib.hcs - biblioteka testowa mostu C-ABI (`hackerc hlib build --ffi`). Odpowiada dawnemu "mockowi" z Rusta:
 !!! struktury z polami roznych rodzajow (Str, List, Dict, Set, Option, struktura zagniezdzona, rekurencja), enum,
