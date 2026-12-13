@@ -52,7 +52,7 @@ impl Parser [
     !!! po wartosci". `kind.clone()` PONIZEJ jest KONIECZNE, nie
     !!! kosmetyczne: `kind: TokKind` to ZNANY enum, wiec ten codegen
     !!! ZAWSZE przekazuje go jako `&TokKind` (patrz `_is_refable` w
-    !!! codegen.py - kazdy enum/struct/Str/List jest "refable"), a
+    !!! wersja w Pythonie - kazdy enum/struct/Str/List jest "refable"), a
     !!! porownanie `t.kind != kind` bylo by wtedy `TokKind != &TokKind`
     !!! - PRAWDZIWA niezgodnosc typow w Rust (derive'owany `PartialEq`
     !!! daje TYLKO `PartialEq<Self>`, nie `PartialEq<&Self>`), znaleziona
@@ -91,19 +91,36 @@ impl Parser [
     !!! `render_many` (patrz diagnostics.hcs); dla pojedynczego tokenu
     !!! to zwykle po prostu dlugosc jego tekstu.
     fun push_error(self, message: Str, line: Int, col: Int, length: Int) [
+        !! Jeden blad na linie i najwyzej 5 na plik - reszta to zwykle kaskada.
+        if self.errors.len() >= 5 [
+            end
+        ]
+        if self.errors.len() > 0 [
+            let prev = self.errors[self.errors.len() - 1].clone()
+            if prev.line == line [
+                end
+            ]
+        ]
         self.errors.push(Diagnostic("error", "E0100", message, line, col, max_int(1, length), ""))
-        elog("[hackerc-self] parser: " + message + " w linii " + (line as Str) + ", kolumna " + (col as Str))
     ]
 
     !!! Bez prawdziwego `ParseError`/wyjatkow w tej wersji bootstrapu
     !!! (patrz "Ograniczenia") - gdy oczekiwany token nie wystepuje,
     !!! `log`-uje ostrzezenie i i tak KONSUMUJE biezacy token (best-effort,
     !!! nie zatrzymuje parsowania) zamiast rzucac `ParseError` jak w
-    !!! parser.py.
+    !!! wersja w Pythonie.
     fun expect(self, kind: TokKind, value: Option<Str>) -> Token [
         if not self.check(kind, value) [
             let bad = self.cur()
-            self.push_error("nieoczekiwany token '" + bad.value + "'", bad.line, bad.col, bad.value.len())
+            let what = "nieoczekiwany token '" + bad.value + "'"
+            if bad.kind == Eof [
+                what = "nieoczekiwany koniec pliku (brakuje ']'?)"
+            ] elif bad.kind == Newline [
+                what = "nieoczekiwany koniec linii"
+            ] elif bad.value == "::" [
+                what = "nieoczekiwane '::' - wariant enuma zapisuje sie bez nazwy enuma, np. `Czerwony`"
+            ]
+            self.push_error(what, bad.line, bad.col, bad.value.len())
         ]
         end self.advance()
     ]
@@ -138,13 +155,20 @@ impl Parser [
     fun parse_program(self) -> Program [
         let body: List<Stmt> = []
         self.skip_newlines_collect_comments()
+        let top_lines: List<Int> = []
         while not self.at_end() [
+            let first_line = self.cur().line
             let stmt = self.parse_statement()
             body.push(stmt)
+            top_lines.push(first_line)
+            let before = body.len()
             self.drain_pending(body)
+            while body.len() > before - 0 and top_lines.len() < body.len() [
+                top_lines.push(first_line)
+            ]
             self.skip_newlines_collect_comments()
         ]
-        end Program(body, self.stmt_lines.clone(), self.stmt_cols.clone(), self.stmt_tags.clone())
+        end Program(body, self.stmt_lines.clone(), self.stmt_cols.clone(), self.stmt_tags.clone(), top_lines)
     ]
 
     !!! -- instrukcje -------------------------------------------------------
@@ -154,6 +178,11 @@ impl Parser [
             let k = 0
             while k < self.pending.len() [
                 into.push(self.pending[k].clone())
+                !! instrukcje dopisane (`let (a, b)`) tez dostaja pozycje
+                let last = self.stmt_lines.len() - 1
+                self.stmt_lines.push(self.stmt_lines[last])
+                self.stmt_cols.push(self.stmt_cols[last])
+                self.stmt_tags.push(stmt_tag(self.pending[k].clone()))
                 k = k + 1
             ]
             self.pending = []
@@ -354,7 +383,7 @@ impl Parser [
     ]
 
     !!! Czyta tekst az do napotkania '::', '>' lub ':' (na poziomie top) -
-    !!! parytet z `_read_angle_segment` w parser.py.
+    !!! parytet z `_read_angle_segment` w wersji w Pythonie.
     fun read_angle_segment(self) -> Str [
         let parts = ""
         while not (self.check(DColon, none()) or self.check(RAngle, none()) or self.check(Colon, none())) [
@@ -383,10 +412,10 @@ impl Parser [
         if source == "selfhost" [
             !!! `get <selfhost:...>` jest zablokowane (na wyrazne
             !!! zyczenie uzytkownika) - uzyj `include <plik>` zamiast
-            !!! tego. `parser.hcs` (w odroznieniu od `parser.py`) NIE MA
+            !! tego. `parser.hcs` (w odroznieniu od wersja w Pythonie) NIE MA
             !!! wyjatkow/`Result` dla bledow parsera (patrz "Ograniczenia"
             !!! - best-effort, `log()` i kontynuacja) - to jedyny sposob
-            !!! zasygnalizowania tego bledu W TYM PLIKU. `parser.py` (uzywany
+            !! zasygnalizowania tego bledu W TYM PLIKU. wersja w Pythonie (uzywany
             !!! dzis jako stage0) DAJE prawdziwy blad skladni (ParseError).
             self.push_error("'get <selfhost:...>' jest zablokowane - uzyj 'include <plik>' zamiast tego", self.cur().line, self.cur().col, 1)
         ]
@@ -447,7 +476,7 @@ impl Parser [
         end GetImportStmt(source, name, version, details)
     ]
 
-    !! `include <sciezka>` - parytet z `parse_include()` (parser.py) -
+    !! `include <sciezka>` - parytet z `parse_include()` (Python) -
     !! prostsze niz `get`: jeden segment, bez `source:`/`::wersja`/
     !! `import <details>`. NOWOSC 0.4 - drugi ksztalt, `include
     !! <work:czlonek[::plik]>` (wykryty po natrafieniu na `Colon` PO
@@ -584,9 +613,25 @@ impl Parser [
         let params: List<Param> = []
         self.expect(LParen, none())
         while not self.check(RParen, none()) [
+            !! 0.7: `&self` / `&mut self` - drugie wymusza `&mut self` (potrzebne w `trait`)
+            let self_mark: Option<TypeRef> = none()
+            if self.check(Ident, some("mut_")) and self.pos + 1 < self.toks.len() and self.toks[self.pos + 1].value == "self" [
+                self.advance()
+                self_mark = some(TypeRef("&mut", none(), none()))
+            ]
+            if self.check(Op, some("&")) [
+                self.advance()
+                if self.check(Ident, some("mut_")) [
+                    self.advance()
+                    self_mark = some(TypeRef("&mut", none(), none()))
+                ]
+                if not self.check(Keyword, some("self")) [
+                    self.expect(Keyword, some("self"))
+                ]
+            ]
             if self.check(Keyword, some("self")) [
                 self.advance()
-                params.push(Param("self", none(), none()))
+                params.push(Param("self", self_mark, none()))
                 if not self.check(Comma, none()) [
                     break
                 ]
@@ -754,9 +799,9 @@ impl Parser [
 
     !!! `direct[]` jest wyjatkowe: w prawdziwym hackerc surowy tekst
     !!! pomiedzy `[`/`]` jest wyciagany PRZED tokenizacja (patrz
-    !!! transpiler.py::`_extract_direct_blocks`) - Parser normalnie
+    !!! wersja w Pythonie) - Parser normalnie
     !!! NIGDY nie widzi tokenow `direct` (parytet: `parse_direct` w
-    !!! parser.py TEZ tylko rzuca `ParseError` mowiacy "to powinno byc
+    !!! wersja w Pythonie TEZ tylko rzuca `ParseError` mowiacy "to powinno byc
     !!! obsluzone na etapie preprocessing"). Ta metoda jest wiec
     !!! siecia bezpieczenstwa, nie realna implementacja - patrz
     !!! "Ograniczenia".
@@ -840,7 +885,7 @@ impl Parser [
 
     !!! `impl Nazwa [ fun metoda(self, ...) -> Typ [ ... ] ... ]`.
     !!! Komentarze `!!` przed metoda sa dziś ZBIERANE (`pending_doc`,
-    !!! parytet z `pending_doc` w parser.py), ale NIE MA gdzie ich
+    !!! parytet z `pending_doc` w wersji w Pythonie), ale NIE MA gdzie ich
     !!! doczepic (`FunDecl` w tym AST nie ma pola
     !!! `_leading_doc_comments`, patrz "Ograniczenia" w ast_nodes.hcs) -
     !!! sa wiec dzis odrzucane po zebraniu, TYLKO zeby nie wywolac
@@ -1185,7 +1230,15 @@ impl Parser [
         let n = content.len()
         while i < n [
             let c = content.char_at(i)
-            if c == "{" and i + 1 < n and content.char_at(i + 1) == "{" [
+            if c == "\0" and i + 2 < n and content.char_at(i + 1) == "u" and content.char_at(i + 2) == "{" [
+                !! znacznik `\u{..}` z leksera - jego `{` to nie interpolacja
+                let u = i
+                while u < n and content.char_at(u) != "}" [
+                    u = u + 1
+                ]
+                lit = lit + content.slice(i, u + 1)
+                i = u + 1
+            ] elif c == "{" and i + 1 < n and content.char_at(i + 1) == "{" [
                 lit = lit + "{"
                 i = i + 2
             ] elif c == "}" and i + 1 < n and content.char_at(i + 1) == "}" [
@@ -1195,6 +1248,10 @@ impl Parser [
                 let depth = 1
                 let j = i + 1
                 while j < n and depth > 0 [
+                    if content.char_at(j) == "\"" [
+                        j = fstring_skip_str(content.clone(), j)
+                        continue
+                    ]
                     if content.char_at(j) == "{" [
                         depth = depth + 1
                     ] elif content.char_at(j) == "}" [
@@ -1218,7 +1275,19 @@ impl Parser [
                         self.errors.push(sub.errors[ei].clone())
                         ei = ei + 1
                     ]
-                    result = BinOp("+", result, Cast(sub_expr, TypeRef("Str", none(), none())))
+                    !! 0.7: `{wyrazenie:format}` - format jak w Rust (`>5`, `05`, `.2`)
+                    let part: Expr = Cast(sub_expr.clone(), TypeRef("Str", none(), none()))
+                    if sub.check(Colon, none()) [
+                        let spec = inner.slice(sub.cur().col, inner.len())
+                        if spec == "" or str_contains_char(spec.clone(), "{") or str_contains_char(spec.clone(), "}") or str_contains_char(spec.clone(), "\"") [
+                            self.push_error("niepoprawny format po ':' w interpolowanym napisie", line, col, 1)
+                        ]
+                        let fargs: List<Expr> = [sub_expr, StringLit(spec, false)]
+                        part = Call(IdentExpr("__fmt"), fargs)
+                    ] elif not sub.check(Eof, none()) and not sub.check(Newline, none()) [
+                        self.push_error("nieoczekiwany tekst po wyrazeniu w `{...}`: '" + sub.cur().value + "'", line, col, 1)
+                    ]
+                    result = BinOp("+", result, part)
                     i = j
                 ]
             ] else [
@@ -1353,7 +1422,7 @@ fun for_num_parts(num: Str) -> List<Str> [
     end out
 ]
 
-!!! `parse(source)` - odpowiednik wolnej funkcji `parse()` w parser.py
+!!! `parse(source)` - odpowiednik wolnej funkcji `parse()` w wersji w Pythonie
 !!! (tokenizuje, potem `Parser(tokens, 0).parse_program()`). Bledy
 !!! parsera (patrz `Parser.errors`) sa tu NADAL gubione (tylko `log()`
 !!! przez `push_error()`) - PARYTET WSTECZNY, zeby nie zlamac zadnego
