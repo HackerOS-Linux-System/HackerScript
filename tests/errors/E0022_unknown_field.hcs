@@ -1,0 +1,7 @@
+struct P [
+    x: Int
+]
+fun main() [
+    let p = P(1)
+    log(p.y)
+]
