@@ -71,11 +71,11 @@ wywołuje zarejestrowaną funkcję i podmienia zawartość strony.
 Przy każdej zmianie ścieżki router **czyści** `route_outlet()` i woła handler. Wspólny
 układ (menu, stopka) zrób w `main()` poza elementem `#route-outlet`. Router startuje
 automatycznie po zakończeniu `main()` (także `async fun main()`), tylko gdy
-zarejestrowano co najmniej jedną trasę. Przykład: `docs/website-routing/app.hcs`.
+zarejestrowano co najmniej jedną trasę. Przykład: `docs/website-app/`.
 
 Czego NIE ma: routingu po zwykłych ścieżkach (`/o-nas` bez `#`; wymagałoby serwera lub
 `history.pushState` z konfiguracją hosta), renderowania po stronie serwera (SSR)
-i zagnieżdżonych tras. Routing sprawdzono w **jsdom** (`scripts/verify_website.sh`),
+i zagnieżdżonych tras. Routing sprawdzono w **jsdom** (ręcznie),
 nie w prawdziwej przeglądarce.
 
 ## Style: blok `style { ... }`
@@ -213,8 +213,8 @@ zawierającymi klamry, `@media`, kilka bloków, `fmt` idempotentny) oraz na praw
 (porównanie wstawionego CSS z oryginalnym arkuszem). Nie testowano w prawdziwej przeglądarce.
 
 **Weryfikacja 0.7:** strona z `docs/website-app` została zbudowana kompilatorem 0.6 (zbudowanym ze źródeł) i
-uruchomiona w jsdom (router w trybie `#`, `nav_link`, sygnały). `--ssr` sprawdza `tests/website/run.sh` (tryb
-`history`: prerender tras statycznych, pominięcie tras z parametrem, brak dublowania po starcie klienta).
+uruchomiona w jsdom (router w trybie `#`, `nav_link`, sygnały). `--ssr` w trybie
+`history` prerenderuje trasy statyczne i pomija trasy z parametrem.
 Nadal **nie** testowano w prawdziwej przeglądarce (Playwright) ani na urządzeniach mobilnych.
 
 Przykładowa strona (struct + `impl`, lista, zmienne globalne, zdarzenia
@@ -266,7 +266,6 @@ fun main() [
 
 Plik JSON musi byc poprawny (kompilator wstawia go doslownie). Dla tresci wielojezycznych: jeden plik na dziedzine
 (`articles.json`) z kluczami `pl`/`en` w obiektach - latwo diffowac, formatowac i edytowac narzedziami do JSON.
-Test: `tests/website/errors` (oczekiwane E0801/E0803/E0804) i `tests/website/data`.
 
 ## Ograniczenia
 
