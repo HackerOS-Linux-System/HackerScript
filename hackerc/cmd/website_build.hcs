@@ -1,3 +1,5 @@
+include <codegen>
+include <lexer>
 get <std:string> import <str_split::str_join::str_replace>
 get <std:fs> import <create_dir_ok::copy_file_ok>
 
