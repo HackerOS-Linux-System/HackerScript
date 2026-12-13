@@ -86,9 +86,7 @@ Limity są ustawiane w procesie potomnym przez `setrlimit` (miękki = twardy).
 
 ## Testy
 
-`tests/sandbox.sh` (uruchamiany przez `scripts/verify.sh`) sprawdza założenie filtra
-(`Seccomp: 2`), wyłączenie (`Seccomp: 0`), blokadę `unshare` i limity. Gdy
-środowisko nie daje izolacji, test się pomija (komunikat `skip`).
+`tests/run.sh` nie obejmuje sandboxa.
 
 ## Znane ograniczenia
 
