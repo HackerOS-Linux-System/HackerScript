@@ -1,0 +1,12 @@
+struct P [
+    x: Int
+]
+impl P [
+    fun a(self) -> Int [
+        end self.x
+    ]
+]
+fun main() [
+    let p = P(1)
+    log(p.b())
+]
