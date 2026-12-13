@@ -287,7 +287,7 @@ się twardym błędem CLI, to ograniczenie całego ekosystemu
 błędem krytycznym: surowy `.wasm` (bez glue) i tak trafia do
 `cache/build/`, z ostrzeżeniem jak go dokończyć ręcznie.
 
-Zobacz `playground/` (`playground/cmd/main.hcs` + `playground/web/`) -
+Zobacz `playground/` (`playground/cmd/main.hcs`) -
 działający przykład: `check_source` oznaczone `@wasm_export`, budowane
 z `bit build --wasm` uruchomionym w `playground/`.
 
@@ -476,8 +476,8 @@ kompilatora C (bo `rquickjs-sys` kompiluje C QuickJS przez `cc`).
 * `get <c:...>`/`get <cpp:...>` (BEZ `use <...>`) wciąż linkują
   wyłącznie **systemową** bibliotekę po nazwie. Kompilowanie WŁASNEGO
   źródła `.c`/`.cpp` z projektu jest od tej rundy możliwe — ale przez
-  osobny mechanizm: sekcja `[native_sources]` w `Bit.hk` (patrz
-  `docs/BIT.md`), nie przez `get <c:...>`/`get <cpp:...>`.
+  osobny mechanizm: sekcja `[native_sources]` w `Bit.hk`,
+  nie przez `get <c:...>`/`get <cpp:...>`.
 * ~~Sygnatury zadeklarowane w `region [ ... ]` nie są dziś wpuszczane
   do `typecheck.hcs`/`typeinfer.hcs`~~ **Naprawione**: od tej rundy
   `collect_signatures` (`hackerc/cmd/typeinfer.hcs`) wpisuje każdą
@@ -544,7 +544,7 @@ impl Shape for Rect [
 ]
 ```
 
-Metody traitów biorą `&self` (mutowanie przez trait nie jest obsługiwane).
+Metody traitów biorą `&self`; o `&mut self` patrz „`mut self` w traitach” niżej.
 
 ### Domknięcia i typ `Fn`
 
@@ -556,7 +556,7 @@ fun make_adder(n: Int) -> Fn(Int) -> Int [ end fn(x: Int) -> Int = x + n ]
 ```
 
 `Fn(A, B) -> R` to w Rust `impl Fn(A, B) -> R`: działa w parametrach, wynikach i zmiennych,
-**nie** w polach struktur. Domknięcie zwracane z funkcji jest generowane z `move`.
+a w polach struktur jako wskaźnik na funkcję (niżej). Domknięcie zwracane z funkcji jest generowane z `move`.
 Typuj parametry (`x: Int`) — bez nich `rustc` może nie wywnioskować typu.
 
 ### `defer` i `Drop`
@@ -608,26 +608,34 @@ fun dodawanie() [
 
 ```
 trait Counter [
-    fun inc(mut self)          ;; => &mut self
+    fun inc(mut self)          !! to samo co &mut self
     fun value(self) -> Int
 ]
-impl Counter for C [ fun inc(mut self) [ self.n = self.n + 1 ] ... ]
+impl Counter for C [ ... ]
 ```
 
-Sygnatura w `impl` musi zgadzac sie z traitem (rustc zglosi E0053).
+Mozna tez nie deklarowac `mut`: jesli ktorakolwiek implementacja (albo domyslne cialo) zmienia
+`self`, trait i wszystkie `impl` dostaja `&mut self`. Gdy trait i `impl` leza w roznych plikach,
+zadeklaruj `mut self` w traicie.
 
 ### `Fn` w polach struktur
 
-`struct Op [ name: Str, apply: Fn(Int) -> Int ]` - pole jest opakowane w `HksFnField<dyn Fn(..)>` (Rc; `Debug` jako `<fn>`,
-`PartialEq` jako rownosc wskaznikow, brak `Default`). Wywolanie: `(o.apply)(21)` lub `o.apply(21)`.
-Znane ograniczenie: gdy dwa typy maja metode i pole `Fn` o tej samej nazwie, `o.nazwa(..)` jest wolane jako pole.
+`struct Op [ apply: Fn(Int) -> Int ]` - pole jest wskaznikiem na funkcje (`fn(i64) -> i64`).
+Mozna w nim trzymac nazwana funkcje albo domkniecie, ktore niczego nie przechwytuje; domkniecie
+z przechwytywaniem i parametr typu `Fn` odrzuci `rustc`. Nazwane funkcje o argumentach przekazywanych
+przez referencje (np. `Str`) tez nie pasuja - uzyj wtedy domkniecia. Struktura z takim polem nie ma `Default`.
 
 ### Format w interpolacji
 
 `f"{x:>6}"`, `f"{pi:.2}"`, `f"{x:#b}"`, `f"{name:*>8}"`, `f"{x:?}"` - specyfikacja po `:` to skladnia `format!` Rusta.
 W `{...}` mozna uzywac cudzyslowu: `f"<{id("a")}>"`. `{{`/`}}` to literalne nawiasy.
+Backendy JavaScript i Kotlin formatu po `:` nie obsluguja i zglaszaja blad.
+
+### Escape'y znakow
+
+`\u{105}` (1-6 cyfr szesnastkowych) i `\x41` (do `\x7F`) w zwyklych napisach i f-stringach.
 
 ### Biblioteki 0.7 (nowe moduly std)
 
-`std:test`, `std:hlib` (oficjalne CLI `hlib`), `std:cli` (port podzbioru `colors`), `std:diag` (port stylu graficznego `nidus`),
+`std:test`,
 `std:cybersecurity::random|kdf|sign|cipher` (HKDF, scrypt, Argon2id, Ed25519, ECDSA P-256, X25519, ChaCha20-Poly1305, AES-256-GCM).
