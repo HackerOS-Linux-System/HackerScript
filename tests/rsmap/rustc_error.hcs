@@ -1,0 +1,14 @@
+fun first(r: Result<Str, Str>) -> Str [
+    match r [
+        Ok(h) -> [
+            end h.slice(0, 1)
+        ]
+        Err(e) -> [
+            end e
+        ]
+    ]
+]
+
+fun main() [
+    log(first(ok("abc")))
+]
