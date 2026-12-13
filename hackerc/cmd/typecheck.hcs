@@ -248,7 +248,7 @@ impl FnChecker [
         end TypeEnv(self.sigs.clone(), self.vars.clone())
     ]
 
-    !!! E0001/W0002 - parytet z `_check_call` w typecheck.py. `name` to
+    !!! E0001/W0002 - parytet z `_check_call` w wersji w Pythonie. `name` to
     !!! JUZ wyciagnieta nazwa identyfikatora calleego (patrz
     !!! `expr_as_ident_name` w typeinfer.hcs).
     fun check_call(self, name: Str, arg_count: Int) [
@@ -983,11 +983,11 @@ fun collect_imported_names(prog: Program) -> Dict<Str, Bool> [
 ]
 
 !!! Punkt wejscia - parytet z `check_program(program, extra_variant_names)`
-!!! w typecheck.py. `extra_variant_names` to warianty enumow
+!!! w wersji w Pythonie. `extra_variant_names` to warianty enumow
 !!! ZAIMPORTOWANYCH z innych plikow (`get <selfhost:ast_nodes> import
 !!! <Expr>`) - bez tego konstruktor wariantu z importowanego enuma
 !!! dawalby spurious W0002, bo `Signatures` widzi TYLKO BIEZACY plik
-!!! (parytet z komentarzem przy `extra_variant_names` w typecheck.py).
+!!! (parytet z komentarzem przy `extra_variant_names` w wersji w Pythonie).
 fun check_program(prog: Program, extra_variant_names: List<Str>, source: Str) -> List<Diagnostic> [
     let sigs = collect_signatures(prog.clone())
     let imported_names = collect_imported_names(prog.clone())
@@ -996,7 +996,6 @@ fun check_program(prog: Program, extra_variant_names: List<Str>, source: Str) ->
 
     !! W0900 (tylko z HKS_DEBUG_POSITIONS=1): parser dal tabele pozycji, ale nie
     !! zgadza sie z drzewem - typechecker wraca wtedy do wyszukiwania tekstowego.
-    !! Testy repozytorium (scripts/verify.sh) wymagaja braku W0900 na kazdym pliku.
     if prog.lines.len() > 0 and not pos_ok [
         match env_var("HKS_DEBUG_POSITIONS") [
             Some(dbg) -> [
@@ -1050,7 +1049,7 @@ fun main() [
     let bad_fn = FunDecl("bad", [], some(TypeRef("Int", none(), none())), bad_body, false, [], false)
     let ok_body: List<Stmt> = [ReturnStmt(some(BinOp("+", NumberLit("1"), NumberLit("2"))))]
     let ok_fn = FunDecl("ok", [], some(TypeRef("Int", none(), none())), ok_body, false, [], false)
-    let prog = Program([bad_fn, ok_fn], [], [], [])
+    let prog = Program([bad_fn, ok_fn], [], [], [], [])
     let diags = check_program(prog, [], "")
     log("liczba diagnostyk:", diags.len())
 ]
