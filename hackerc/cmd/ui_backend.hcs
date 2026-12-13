@@ -2,13 +2,13 @@ get <hlib:colors> import <colors_theme_success::colors_theme_error::colors_theme
 
 get <hlib:nidus> import <nidus_diagnostic_error::nidus_diagnostic_warning::nidus_diagnostic_Diagnostic_set_code::nidus_diagnostic_Diagnostic_set_help::nidus_diagnostic_Diagnostic_set_source_name::nidus_diagnostic_Diagnostic_set_source_code::nidus_diagnostic_Diagnostic_set_labels::Arr_nidus_span_Label_new::Arr_nidus_span_Label_push::nidus_span_primary_label::nidus_style_graphical::nidus_style_ascii::nidus_style_narratable::nidus_style_minimal::nidus_style_json::nidus_style_markdown::nidus_style_github_actions::nidus_style_auto_theme::nidus_style_config_with::nidus_report_render>
 
-get <hlib:hlib> import <hlib_archive_open::hlib_archive_check::hlib_archive_extract_to_dir::hlib_archive_read_manifest_json::hlib_archive_Report_get_ok::hlib_archive_Report_get_problems::hlib_error_HlibError_get_code::hlib_error_HlibError_get_message::hlib_manifest_spec_version::Arr_string_len::Arr_string_get::option_Result_hlib_archive_Archive_hlib_error_HlibError_tag::option_Result_hlib_archive_Archive_hlib_error_HlibError_Ok_get_0::option_Result_hlib_archive_Archive_hlib_error_HlibError_Err_get_0::option_Result_bool_hlib_error_HlibError_tag::option_Result_bool_hlib_error_HlibError_Err_get_0::option_Result_string_hlib_error_HlibError_tag::option_Result_string_hlib_error_HlibError_Ok_get_0::option_Result_string_hlib_error_HlibError_Err_get_0>
+get <hlib:hlib> import <hlib_archive_open::hlib_archive_check::hlib_archive_extract_to_dir::hlib_archive_read_manifest_json::hlib_archive_Report_get_ok::hlib_archive_Report_get_problems::hlib_error_HlibError_get_code::hlib_error_HlibError_get_message::hlib_manifest_spec_version::Arr_string_len::Arr_string_get::option_Result_hlib_archive_Archive_hlib_error_HlibError_tag::option_Result_hlib_archive_Archive_hlib_error_HlibError_Ok_get_0::option_Result_hlib_archive_Archive_hlib_error_HlibError_Err_get_0::option_Result_bool_hlib_error_HlibError_tag::option_Result_bool_hlib_error_HlibError_Err_get_0::option_Result_string_hlib_error_HlibError_tag::option_Result_string_hlib_error_HlibError_Ok_get_0::option_Result_string_hlib_error_HlibError_Err_get_0::hlib_build_builder_new::hlib_build_Builder_set_language_version::hlib_build_add_ast_source::hlib_build_add_shared_object::hlib_build_add_static_lib::hlib_build_add_export::hlib_build_finish::hlib_bytes_read_file::parse_exports_text::Arr_string_new::Arr_string_push::Arr_hlib_manifest_Export_len::Arr_hlib_manifest_Export_get::hlib_crypto_generate_keypair::hlib_crypto_sha256_hex::hlib_crypto_KeyPair_get_signing_hex::hlib_crypto_KeyPair_get_verifying_hex::option_Result_hlib_build_Builder_hlib_error_HlibError_tag::option_Result_hlib_build_Builder_hlib_error_HlibError_Ok_get_0::option_Result_hlib_build_Builder_hlib_error_HlibError_Err_get_0::option_Result_hlib_bytes_Buf_hlib_error_HlibError_tag::option_Result_hlib_bytes_Buf_hlib_error_HlibError_Ok_get_0::option_Result_hlib_bytes_Buf_hlib_error_HlibError_Err_get_0::option_Result_Arr_hlib_manifest_Export_hlib_error_HlibError_tag::option_Result_Arr_hlib_manifest_Export_hlib_error_HlibError_Ok_get_0::option_Result_Arr_hlib_manifest_Export_hlib_error_HlibError_Err_get_0::option_Result_hlib_manifest_Manifest_hlib_error_HlibError_tag::option_Result_hlib_manifest_Manifest_hlib_error_HlibError_Err_get_0>
 
 !!! hlib (H#) linkuje libzstd i libsodium (`extern static [c, "zstd"]`/`[c, "sodium"]` w hlib_sys.h#); kompilator H# nie wpisuje ich do manifestu fasady.
 get <c:zstd>
 get <c:sodium>
 get <std:env> import <env_var_or>
-get <std:string> import <str_join>
+get <std:string> import <str_join::str_split>
 
 fun ui_backend_name() -> Str [
     end "colors + nidus + hlib (spec v" + hlib_manifest_spec_version().to_string() + ") przez hlib API"
@@ -123,11 +123,6 @@ fun ui_backend_summary(errors: Int, warnings: Int) -> Str [
 ]
 
 !!! --- hlib API wprost: otwarcie, weryfikacja STRICT, manifest, rozpakowanie --------------------------------------------------
-!!! `HACKERC_HLIB=native` = wbudowany kod Rust, `auto`/sciezka = CLI `hlib`; domyslnie ta biblioteka.
-fun ui_hlib_on() -> Bool [
-    let v = env_var_or("HACKERC_HLIB", "embedded")
-    end v == "embedded" or v == ""
-]
 
 fun ui_hlib_err_text(code: Str, message: Str) -> Str [
     end "[" + code + "] " + message
@@ -185,4 +180,118 @@ fun ui_hlib_extract(path: Str, dir: Str, pubkey: Str) -> Str [
         end ui_hlib_err_text(hlib_error_HlibError_get_code(e.clone()), hlib_error_HlibError_get_message(e))
     ]
     end ""
+]
+
+fun ui_hlib_err(e: hlib_error_HlibError) -> Str [
+    end ui_hlib_err_text(hlib_error_HlibError_get_code(e.clone()), hlib_error_HlibError_get_message(e))
+]
+
+!!! Buduje `.hlib` przez builder biblioteki hlib (H#): `ast/<nazwa>.hcs` (zrodlo), opcjonalnie `.so` i `.a` (fasada C-ABI),
+!!! `manifest.exports` z `exports_json`, podpis Ed25519 gdy `sign_hex` niepusty. "" = OK, w przeciwnym razie tekst bledu.
+fun ui_hlib_build(src: Str, so_path: Str, out: Str, name: Str, version: Str, lang_version: Str, sign_hex: Str, static_path: Str, ffi_target: Str, link_libs: Str, exports_json: Str) -> Str [
+    let rb = hlib_build_builder_new(name, version, "hackerscript")
+    if option_Result_hlib_build_Builder_hlib_error_HlibError_tag(rb.clone()) != 0 [
+        end ui_hlib_err(option_Result_hlib_build_Builder_hlib_error_HlibError_Err_get_0(rb))
+    ]
+    let b = option_Result_hlib_build_Builder_hlib_error_HlibError_Ok_get_0(rb)
+    hlib_build_Builder_set_language_version(b.clone(), lang_version)
+
+    let rs = hlib_bytes_read_file(src.clone(), 1073741824)
+    if option_Result_hlib_bytes_Buf_hlib_error_HlibError_tag(rs.clone()) != 0 [
+        end ui_hlib_err(option_Result_hlib_bytes_Buf_hlib_error_HlibError_Err_get_0(rs))
+    ]
+    let ra = hlib_build_add_ast_source(b.clone(), option_Result_hlib_bytes_Buf_hlib_error_HlibError_Ok_get_0(rs))
+    if option_Result_bool_hlib_error_HlibError_tag(ra.clone()) != 0 [
+        end ui_hlib_err(option_Result_bool_hlib_error_HlibError_Err_get_0(ra))
+    ]
+
+    if so_path != "" [
+        let rso = hlib_bytes_read_file(so_path.clone(), 1073741824)
+        if option_Result_hlib_bytes_Buf_hlib_error_HlibError_tag(rso.clone()) != 0 [
+            end ui_hlib_err(option_Result_hlib_bytes_Buf_hlib_error_HlibError_Err_get_0(rso))
+        ]
+        let rsa = hlib_build_add_shared_object(b.clone(), ffi_target.clone(), option_Result_hlib_bytes_Buf_hlib_error_HlibError_Ok_get_0(rso))
+        if option_Result_bool_hlib_error_HlibError_tag(rsa.clone()) != 0 [
+            end ui_hlib_err(option_Result_bool_hlib_error_HlibError_Err_get_0(rsa))
+        ]
+    ]
+
+    if static_path != "" [
+        let rst = hlib_bytes_read_file(static_path.clone(), 1073741824)
+        if option_Result_hlib_bytes_Buf_hlib_error_HlibError_tag(rst.clone()) != 0 [
+            end ui_hlib_err(option_Result_hlib_bytes_Buf_hlib_error_HlibError_Err_get_0(rst))
+        ]
+        let libs = Arr_string_new()
+        let parts = str_split(link_libs, ",")
+        let i = 0
+        while i < parts.len() [
+            let one: Str = parts[i].clone()
+            if one != "" [
+                Arr_string_push(libs.clone(), one)
+            ]
+            i = i + 1
+        ]
+        let rsl = hlib_build_add_static_lib(b.clone(), ffi_target, option_Result_hlib_bytes_Buf_hlib_error_HlibError_Ok_get_0(rst), libs)
+        if option_Result_bool_hlib_error_HlibError_tag(rsl.clone()) != 0 [
+            end ui_hlib_err(option_Result_bool_hlib_error_HlibError_Err_get_0(rsl))
+        ]
+    ]
+
+    let ex_text = exports_json
+    if ex_text == "" [
+        ex_text = "[]"
+    ]
+    let rex = parse_exports_text(ex_text)
+    if option_Result_Arr_hlib_manifest_Export_hlib_error_HlibError_tag(rex.clone()) != 0 [
+        end ui_hlib_err(option_Result_Arr_hlib_manifest_Export_hlib_error_HlibError_Err_get_0(rex))
+    ]
+    let exs = option_Result_Arr_hlib_manifest_Export_hlib_error_HlibError_Ok_get_0(rex)
+    let k = 0
+    let nex = Arr_hlib_manifest_Export_len(exs.clone())
+    while k < nex [
+        hlib_build_add_export(b.clone(), Arr_hlib_manifest_Export_get(exs.clone(), k))
+        k = k + 1
+    ]
+
+    let rf = hlib_build_finish(b, out, sign_hex)
+    if option_Result_hlib_manifest_Manifest_hlib_error_HlibError_tag(rf.clone()) != 0 [
+        end ui_hlib_err(option_Result_hlib_manifest_Manifest_hlib_error_HlibError_Err_get_0(rf))
+    ]
+    end ""
+]
+
+!!! Nowa para kluczy Ed25519 (libsodium przez hlib): zapisuje klucz PRYWATNY (hex, 0600) do `out_secret_path`, zwraca PUBLICZNY (hex);
+!!! "" gdy nie udalo sie zapisac.
+fun ui_hlib_keygen(out_secret_path: Str) -> Str [
+    let kp = hlib_crypto_generate_keypair()
+    let secret = hlib_crypto_KeyPair_get_signing_hex(kp.clone())
+    let public = hlib_crypto_KeyPair_get_verifying_hex(kp)
+    let written = false
+    native {Rust} [
+        if std::fs::write(&out_secret_path, &secret).is_ok() {
+            written = true;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if let Ok(meta) = std::fs::metadata(&out_secret_path) {
+                    let mut perms = meta.permissions();
+                    perms.set_mode(0o600);
+                    let _ = std::fs::set_permissions(&out_secret_path, perms);
+                }
+            }
+        }
+    ]
+    if not written [
+        end ""
+    ]
+    end public
+]
+
+!!! SHA-256 pliku (hex) przez hlib; "" gdy pliku nie da sie odczytac.
+fun ui_hlib_sha256_file(path: Str) -> Str [
+    let r = hlib_bytes_read_file(path, 1073741824)
+    if option_Result_hlib_bytes_Buf_hlib_error_HlibError_tag(r.clone()) != 0 [
+        end ""
+    ]
+    end hlib_crypto_sha256_hex(option_Result_hlib_bytes_Buf_hlib_error_HlibError_Ok_get_0(r))
 ]
