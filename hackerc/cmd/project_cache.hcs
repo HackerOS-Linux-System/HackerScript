@@ -1,0 +1,233 @@
+include <async_rt>
+include <ast_nodes>
+include <parser>
+include <codegen>
+include <transpiler>
+include <hlib>
+get <std:io> import <file_readable>
+get <std:env> import <env_var_or>
+get <std:string> import <str_join::str_split::str_trim::str_starts_with::str_replace::str_contains>
+include <project>
+
+!!! Zapis pliku TYLKO gdy tresc sie zmienila (zachowuje mtime niezmienionych
+!!! plikow -> `cargo` nie przebudowuje crate'a, gdy transpilacja dala identyczny
+!!! wynik). Zwraca `Ok(true)` gdy plik zapisano, `Ok(false)` gdy byl identyczny.
+fun write_file_if_changed(path: Str, content: Str) -> Result<Bool, Str> [
+    match read_file(path.clone()) [
+        Ok(existing) -> [
+            if existing == content [
+                end ok(false)
+            ]
+        ]
+        Err(_e) -> [
+        ]
+    ]
+    match write_file(path, content) [
+        Ok(_w) -> [
+            end ok(true)
+        ]
+        Err(e) -> [
+            end err(e)
+        ]
+    ]
+]
+
+!!! Sol cache'u budowania - zmien przy KAZDEJ zmianie formatu wynikow transpilacji.
+const HKS_CACHE_SALT: Str = "hackerc-0.7-cache-1"
+
+!!! Cache mozna wylaczyc przez `HACKERC_NO_CACHE=1` (CI, debug transpilatora).
+fun build_cache_enabled() -> Bool [
+    end env_var_or("HACKERC_NO_CACHE", "") == ""
+]
+
+!!! Odcisk calego wejscia budowania: wersja formatu + parametry + sciezka i
+!!! tresc KAZDEGO odkrytego pliku (wlacznie z std/core). Identyczny odcisk =
+!!! identyczne wyjscie transpilacji.
+fun build_fingerprint(files: List<DiscoveredFile>, entry: Str, crate_name: Str, force_library: Bool, bin_name: Option<Str>, own_version: Str) -> Str [
+    let acc: Str = HKS_CACHE_SALT + "\n" + entry + "\n" + crate_name + "\n" + own_version + "\n"
+    if force_library [
+        acc = acc + "lib\n"
+    ]
+    match bin_name [
+        Some(bn) -> [
+            acc = acc + "bin:" + bn + "\n"
+        ]
+        None -> [
+        ]
+    ]
+    let i = 0
+    let n = files.len()
+    while i < n [
+        let fpath: Str = files[i].path.clone()
+        !! `DiscoveredFile.source` to TYLKO znacznik ("main"/"std"/...), nie tresc pliku -
+        !! haszujemy tresc czytana z dysku. Plik nieczytelny => brak cache (pusty odcisk).
+        let fhash: Str = ""
+        match read_file(fpath.clone()) [
+            Ok(ftext) -> [
+                fhash = sha256_hex(ftext)
+            ]
+            Err(_fe) -> [
+                end ""
+            ]
+        ]
+        acc = acc + fpath
+        acc = acc + "\n"
+        acc = acc + fhash
+        acc = acc + "\n"
+        i = i + 1
+    ]
+    end sha256_hex(acc)
+]
+
+fun bool_to_flag(b: Bool) -> Str [
+    if b [
+        end "1"
+    ]
+    end "0"
+]
+
+!!! Serializacja `ProjectResult` do prostego formatu "klucz<TAB>wartosc" (jedna linia
+!!! na wartosc; listy = powtorzone klucze) - patrz `load_cached_result`.
+fun serialize_project_result(r: ProjectResult, fp: Str) -> Str [
+    let out = "fp\t" + fp + "\n"
+    out = out + "crate_dir\t" + r.crate_dir.clone() + "\n"
+    out = out + "main_rs\t" + r.main_rs_path.clone() + "\n"
+    out = out + "cargo\t" + r.cargo_toml_path.clone() + "\n"
+    out = out + "pyo3\t" + bool_to_flag(r.needs_pyo3) + "\n"
+    out = out + "njs\t" + bool_to_flag(r.needs_native_js) + "\n"
+    out = out + "sandbox\t" + bool_to_flag(r.needs_sandbox) + "\n"
+    out = out + "hot\t" + bool_to_flag(r.needs_hot_reload) + "\n"
+    out = out + "cpp\t" + bool_to_flag(r.needs_native_cpp) + "\n"
+    out = out + "wasm\t" + bool_to_flag(r.needs_wasm_bindgen) + "\n"
+    let i = 0
+    while i < r.module_files.len() [
+        out = out + "mod\t" + r.module_files[i].clone() + "\n"
+        i = i + 1
+    ]
+    let j = 0
+    while j < r.crates_deps_names.len() [
+        out = out + "cn\t" + r.crates_deps_names[j].clone() + "\n"
+        out = out + "cv\t" + r.crates_deps_versions[j].clone() + "\n"
+        j = j + 1
+    ]
+    match r.extern_links_path.clone() [
+        Some(el) -> [
+            out = out + "links\t" + el + "\n"
+        ]
+        None -> [
+        ]
+    ]
+    end out
+]
+
+!!! Wczytuje wynik poprzedniego budowania, gdy odcisk sie zgadza ORAZ wszystkie
+!!! pliki wyjsciowe nadal istnieja. Inaczej `none()` (pelne budowanie).
+fun load_cached_result(cache_file: Str, fp: Str) -> Option<ProjectResult> [
+    match read_file(cache_file) [
+        Ok(text) -> [
+            let lines = str_split(text, "\n")
+            if lines.len() == 0 [
+                end none()
+            ]
+            if lines[0] != "fp\t" + fp [
+                end none()
+            ]
+            let crate_dir = ""
+            let main_rs = ""
+            let cargo = ""
+            let f_pyo3 = false
+            let f_njs = false
+            let f_sandbox = false
+            let f_hot = false
+            let f_cpp = false
+            let f_wasm = false
+            let mods: List<Str> = []
+            let cn: List<Str> = []
+            let cv: List<Str> = []
+            let links: Option<Str> = none()
+            let i = 1
+            while i < lines.len() [
+                let parts = str_split(lines[i].clone(), "\t")
+                if parts.len() >= 2 [
+                    let key = parts[0].clone()
+                    let val = parts[1].clone()
+                    if key == "crate_dir" [
+                        crate_dir = val
+                    ] elif key == "main_rs" [
+                        main_rs = val
+                    ] elif key == "cargo" [
+                        cargo = val
+                    ] elif key == "pyo3" [
+                        f_pyo3 = val == "1"
+                    ] elif key == "njs" [
+                        f_njs = val == "1"
+                    ] elif key == "sandbox" [
+                        f_sandbox = val == "1"
+                    ] elif key == "hot" [
+                        f_hot = val == "1"
+                    ] elif key == "cpp" [
+                        f_cpp = val == "1"
+                    ] elif key == "wasm" [
+                        f_wasm = val == "1"
+                    ] elif key == "mod" [
+                        mods.push(val)
+                    ] elif key == "cn" [
+                        cn.push(val)
+                    ] elif key == "cv" [
+                        cv.push(val)
+                    ] elif key == "links" [
+                        links = some(val)
+                    ]
+                ]
+                i = i + 1
+            ]
+            if crate_dir == "" or main_rs == "" or cargo == "" [
+                end none()
+            ]
+            if not file_readable(main_rs.clone()) or not file_readable(cargo.clone()) [
+                end none()
+            ]
+            let m = 0
+            while m < mods.len() [
+                if not file_readable(mods[m].clone()) [
+                    end none()
+                ]
+                m = m + 1
+            ]
+            if cn.len() != cv.len() [
+                end none()
+            ]
+            let no_warnings: List<Str> = []
+            end some(ProjectResult(crate_dir, main_rs, mods, cargo, f_pyo3, f_njs, f_sandbox, f_hot, cn, cv, no_warnings, f_cpp, links, f_wasm))
+        ]
+        Err(_e) -> [
+            end none()
+        ]
+    ]
+]
+
+!!! Transpiluje `entry` + rekurencyjnie kazdy modul `std`/`core`/
+!!! `selfhost`, ktory importuje, do PELNEGO crate'a Rust w `out_dir`
+!!! (Cargo.toml + src/). NIE kompiluje (to robi `bit`/`cargo build`).
+!!!
+!!! Tworzy `out_dir + "/src"` SAMO (przez `create_dir`, patrz
+!!! `get <std:fs>` - dodane w tej sesji), parytet z `out_dir.mkdir(
+!!! parents=True, exist_ok=True)` w Pythonie. Jesli tworzenie katalogu
+!!! sie nie uda (np. brak uprawnien), zapis kazdego pliku i tak
+!!! sprobuje samodzielnie i doda `Err` do `warnings`, wiec brak
+!!! twardego przerwania calej budowy.
+!!! ROZBUDOWA (ta runda) - `bin_name`: `none()` = zachowanie
+!!! dotychczasowe (`src/main.rs`/`src/lib.rs` + PELNY, nadpisujacy
+!!! zapis `Cargo.toml`). `some(nazwa)` = multi-binarki (odpowiednik
+!!! Cargo `src/bin/*.rs`) - PISZE do `src/bin/<nazwa>.rs` i DOPISUJE (nie
+!!! nadpisuje) sekcje `[[bin]]` do JUZ ISTNIEJACEGO `Cargo.toml` -
+!!! wywolujacy (`bit build`/`cmd_build` w main.hcs) MUSI wiec
+!!! najpierw zbudowac glowny entry (`cmd/main.hcs`, `bin_name =
+!!! none()`), ktory tworzy `Cargo.toml` od zera, zanim zbuduje
+!!! ktorykolwiek dodatkowy `cmd/bin/*.hcs` z `bin_name = some(...)`.
+!!! ROZBUDOWA (ta runda, patrz docs/MULTI_VERSION.md) - dwa nowe,
+!!! OPCJONALNE-w-praktyce parametry na koncu: `own_version` (domyslnie
+!!! `"0.4"`, patrz `VERSION` w main.hcs) i `version_binaries` (domyslnie
+!!! `dict()` - brak delegacji, stare zachowanie bez zmian). Wypelniane
+!!! przez `bit build` (patrz `bit`) przez
+!!! `hackerc build --version-map wersja1=sciezka1;wersja2=sciezka2`.
