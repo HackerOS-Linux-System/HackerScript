@@ -1,3 +1,4 @@
+include <lexer>
 include <ast_nodes>
 
 fun is_numeric_type_name(n: Str) -> Bool [
@@ -34,7 +35,7 @@ fun str_has_dot(s: Str) -> Bool [
 
 !!! Sygnatury calego programu, zebrane Z GORY (wywolania moga
 !!! poprzedzac deklaracje w pliku) - parytet z klasa `Signatures` w
-!!! typeinfer.py. Przechowuje CALE `Stmt` (np. `FunDecl`), nie same
+!!! wersja w Pythonie. Przechowuje CALE `Stmt` (np. `FunDecl`), nie same
 !!! typy zwracane - odczyt konkretnego pola wymaga funkcji
 !!! pomocniczej (patrz `fun_decl_ret_type` itd. nizej), bo `Stmt` to
 !!! tagowana unia bez nazwanych pol.
@@ -244,7 +245,7 @@ impl TypeEnv [
 !!! wywnioskowania z kontekstu" (np. element pustej listy `[]`) -
 !!! dopasowanie ZAWSZE prawdziwe wobec `Any`, zeby np. `let xs:
 !!! List<Token> = []` nie falszywie nie zgadzalo sie typow (`List<Any>`
-!!! != `List<Token>`) - dokladnie ten sam bug/fix co w typeinfer.py
+!!! != `List<Token>`) - dokladnie ten sam bug/fix co w wersji w Pythonie
 !!! (patrz komentarz przy `_types_equal` tam), teraz odtworzony tu.
 !!!
 !!! Patrz uwaga projektowa na gorze pliku co do tego, DLACZEGO ta cala
@@ -275,9 +276,9 @@ fun types_equal(a: Option<TypeRef>, b: Option<TypeRef>) -> Bool [
                     !!! porownywane bezposrednio) zwrocilby `true`. Bug
                     !!! znaleziony przy uzyciu skompilowanego stage1
                     !!! (samo-hostowanego hackerc) do zbudowania main.hcs -
-                    !!! Pythonowy `typecheck.py`/`typeinfer.py` NIE MIAL tego
+                    !! Pythonowy wersja w Pythonie/wersja w Pythonie NIE MIAL tego
                     !!! bledu (tam `_types_equal` jest juz rekurencyjne,
-                    !!! patrz `typeinfer.py::_types_equal`) - `typeinfer.hcs`
+                    !! patrz wersja w Pythonie) - `typeinfer.hcs`
                     !!! mial PLYTSZA, niepelna kopie tej samej funkcji.
                     if not types_equal(ta.generic, tb.generic) [
                         end false
@@ -515,7 +516,7 @@ fun infer_ident_call_type(name: Str, sigs: Signatures) -> Option<TypeRef> [
 !!! zadeklarowany typ zwracany metody uzytkownika z `impl` (jesli
 !!! `target_type` jest znanym structem majacym taka metode) - parytet z
 !!! `elif isinstance(callee, A.Attr): ... env.sigs.methods.get((target_t.name,
-!!! callee.name))` w typeinfer.py. BRAK tego fallbacku byl bugiem
+!!! callee.name))` w wersji w Pythonie. BRAK tego fallbacku byl bugiem
 !!! znalezionym przy uzyciu skompilowanego stage1 (samo-hostowanego
 !!! hackerc) do zbudowania main.hcs w tej sesji - `formatter.hcs::fmt_expr`
 !!! wola `self.fmt_expr(...)` (metode uzytkownika), a bez tego fallbacku
@@ -611,7 +612,7 @@ fun lookup_var(vars: Dict<Str, Option<TypeRef>>, name: Str) -> Option<TypeRef> [
     ]
 ]
 
-!!! Parytet z `infer_expr_type(expr, env)` w typeinfer.py. Klonuje `expr`
+!!! Parytet z `infer_expr_type(expr, env)` w wersji w Pythonie. Klonuje `expr`
 !!! do wlasnej, WLASNEJ (owned) lokalnej zmiennej NA STARCIE (patrz
 !!! uwaga projektowa na gorze pliku) - dzieki temu KAZDE dopasowanie w
 !!! tej funkcji jest na wartosci OWNED, wiec zwykle pola (nie-Boxowane,
@@ -830,7 +831,7 @@ fun infer_expr_type_sv(expr: Expr, sigs: Signatures, vars: Dict<Str, Option<Type
 ]
 
 !!! `log()` w tym codegen ZAWSZE uzywa `{}` (Display), NIGDY `{:?}`
-!!! (Debug) - `_gen_log` w codegen.py nie rozroznia typu argumentu.
+!!! (Debug) - `_gen_log` w wersji w Pythonie nie rozroznia typu argumentu.
 !!! Structy/enumy w tym bootstrapie dostaja `#[derive(..., Debug,
 !!! ...)]`, ale NIGDY `Display` - wiec `log(jakis_struct_lub_enum)`
 !!! (w tym `Option<TypeRef>`) NIE SKOMPILUJE SIE w prawdziwym Rust
@@ -859,7 +860,7 @@ fun main() [
     let point_fields: List<Param> = [Param("x", some(make_type0("Int")), none()), Param("y", some(make_type0("Int")), none())]
     let point_decl = StructDecl("Point", point_fields, [])
     let make_decl = FunDecl("make", [], some(make_type0("Point")), [], false, [], false)
-    let prog = Program([point_decl, make_decl], [], [], [])
+    let prog = Program([point_decl, make_decl], [], [], [], [])
     let sigs = collect_signatures(prog)
     let vars: Dict<Str, Option<TypeRef>> = dict()
     let env = TypeEnv(sigs, vars)
