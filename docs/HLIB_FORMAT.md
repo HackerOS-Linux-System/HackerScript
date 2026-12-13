@@ -108,15 +108,11 @@ Practically: H#-built and HackerScript-built `.so`s can usually be linked direct
 
 Every implementation searches, in order: a project-local `hlibs/` directory (walking up from the importing file), a package-manager-managed location when the ecosystem has one (H#'s `bytes` projects, HackerScript's `vira`-installed packages may ship a `.hlib` directly inside their installed directory), a per-user cache (`~/.hackeros/<Language>/hlibs/`), and a system-wide location (`/usr/lib/HackerOS/<Language>/hlibs/`). A `.hlib` sitting inside a `vira`/`bit`-installed package directory is picked up automatically — package-manager libraries are not a separate format from standalone `.hlib` files, just one more place the same file is looked for.
 
-## 9. Why three implementations, not one shared crate
+## 9. HackerScript uses the `hlib` library from bit.io
 
-All three toolchains implement §§1–4 (the container/manifest/checksum/signature layer) identically in spirit, but as **independent, unpublished code** — not a shared crates.io package, and not a cross-repo path dependency:
+HackerScript has **no implementation of its own** of this format. `hackerc` links the H# library `hlib` (`-> hlib => newest` in `hackerc/Bit.hk`, imported with `get <hlib:hlib>` in `hackerc/cmd/ui_backend.hcs`) and uses it for everything: `hackerc hlib build` (builder, Ed25519 signing), `inspect` (manifest), `verify` (STRICT check of checksums, structure, paths and limits, plus the signature when a public key is given), `keygen`, and unpacking archives for `get <hlib:name>`. `hackerc/cmd/hlib.hcs` only holds thin wrappers over that API.
 
-- Nothing here is published externally; the format is HackerOS-internal.
-- HackerScript bootstraps its own compiler from `.hcs` sources transpiled to Rust on the fly — a cross-repo Rust dependency would tie its build to a sibling checkout of another language's repo for no benefit, so its copy is instead a `native {Rust} [ ... ]` block embedded directly in its own compiler source (`hackerc/cmd/hlib.hcs`), using only ordinary crates.io algorithm crates (`sha2`, `tar`, `zstd`, `ed25519-dalek`, `hex`) pulled the same way any HackerScript program pulls a Cargo dependency (`get <crates:name::version>`).
-- H#'s own compiler is expected to move to a self-hosted (H#-in-H#) implementation over time; keeping its `.hlib` module (`source-code/hlib/`) small and dependency-isolated means that eventual rewrite doesn't ripple into Hacker Lang or HackerScript.
-
-If you're fixing a bug in one language's copy, check whether the same bug exists in the other two — they started from the same design but are not kept in sync automatically.
+A bug in the format layer (§§1–4) is therefore fixed once, in `hlib`, and HackerScript picks it up with the next `bit` update.
 
 ## 10. Wybor funkcji eksportowanych przez fasade C-ABI
 
