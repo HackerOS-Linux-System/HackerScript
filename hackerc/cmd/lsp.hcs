@@ -5,6 +5,8 @@ include <diagnostics>
 include <transpiler>
 include <lsp_features>
 include <formatter>
+include <semcheck>
+include <project>
 get <std:json> import <JsonValue::JsonEntry::json_parse::json_escape_string>
 get <std:string> import <str_starts_with::str_trim::str_join::str_to_int::str_split>
 
@@ -248,7 +250,21 @@ fun lsp_check_and_publish(uri: Str, source: Str) [
     !!! gubil je calkowicie, LSP pokazywalby co najwyzej mylace
     !!! diagnostyki typechecka na best-effort/niekompletnym AST, BEZ
     !!! informacji o prawdziwej przyczynie - bledzie skladni).
-    let diags = check_program(parse_result_lsp.program, [], source.clone())
+    !!! Jak w `hackerc check`: przy bledach skladni tylko one; inaczej typecheck
+    !!! + analiza semantyczna (definicje z innych plikow projektu czytane z dysku).
+    let diags: List<Diagnostic> = []
+    if parse_result_lsp.errors.len() == 0 [
+        let others: List<Program> = []
+        let opaque = true
+        if file_readable(path.clone()) [
+            let ps = collect_project_signatures(path.clone(), none(), none(), none(), "0.7", dict())
+            others = ps.programs.clone()
+            opaque = ps.opaque
+        ]
+        let program: Program = parse_result_lsp.program.clone()
+        let base = check_program(program.clone(), [], source.clone())
+        diags = with_semantic(base, semantic_check(program, others, source.clone(), opaque))
+    ]
     let all_diags: List<Diagnostic> = []
     let pei = 0
     let pen = parse_result_lsp.errors.len()
@@ -279,7 +295,7 @@ fun lsp_send_result(id_json: Str, result_json: Str) [
 !!! `publishDiagnostics`, nie pull-owego `textDocument/diagnostic` z
 !!! LSP 3.17 - prostszy model, wystarczajacy dla Etapu 2a).
 fun lsp_capabilities_json() -> Str [
-    end "{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"documentFormattingProvider\":true,\"definitionProvider\":true,\"referencesProvider\":true,\"renameProvider\":true,\"documentSymbolProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]}},\"serverInfo\":{\"name\":\"hackerc-lsp\",\"version\":\"0.6\"}}"
+    end "{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"documentFormattingProvider\":true,\"definitionProvider\":true,\"referencesProvider\":true,\"renameProvider\":true,\"documentSymbolProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]}},\"serverInfo\":{\"name\":\"hackerc-lsp\",\"version\":\"0.7\"}}"
 ]
 
 !!! Pomocnicy do zadan pozycyjnych (hover/definition/
@@ -561,7 +577,11 @@ fun lsp_run() [
                                     ] elif method == "textDocument/references" [
                                         lsp_send_result(id_json, lsp_references_json(req_uri, req_src, req_line, req_char))
                                     ] elif method == "textDocument/documentSymbol" [
-                                        lsp_send_result(id_json, lsp_document_symbols_json(req_src))
+                                        let ast_syms: Str = lsp_ast_symbols_json(req_src.clone(), lsp_uri_to_path(req_uri.clone()))
+                                        if ast_syms == "" [
+                                            ast_syms = lsp_document_symbols_json(req_src)
+                                        ]
+                                        lsp_send_result(id_json, ast_syms)
                                     ] elif method == "textDocument/rename" [
                                         let new_name = ""
                                         match json_obj_get(params.clone(), "newName") [
@@ -606,4 +626,132 @@ fun lsp_run() [
             ]
         ]
     ]
+]
+
+!!! 0.7: spis symboli z AST (hierarchiczny: metody pod `impl`, warianty pod `enum`, pola pod
+!!! `struct`). Zwraca "" gdy plik ma bledy skladni - wtedy dziala wersja tekstowa nizej.
+fun lsp_ast_symbols_json(source: Str, path: Str) -> Str [
+    let pr = lsp_parse_with_direct_checked(source.clone(), path)
+    if pr.errors.len() > 0 [
+        end ""
+    ]
+    let prog: Program = pr.program.clone()
+    let lines = split_lines(source)
+    let out = ""
+    let count = 0
+    let i = 0
+    while i < prog.body.len() and i < prog.top_lines.len() [
+        let start: Int = prog.top_lines[i] - 1
+        let stop: Int = lines.len() - 1
+        if i + 1 < prog.top_lines.len() [
+            stop = prog.top_lines[i + 1] - 2
+        ]
+        while stop > start and str_trim(lines[stop].clone()) == "" [
+            stop = stop - 1
+        ]
+        let name = ""
+        let kind = 0
+        let kids: List<List<Str>> = []
+        match prog.body[i].clone() [
+            FunDecl(nm, ps, rt, bd, pb, tp, asy) -> [
+                name = nm
+                kind = 12
+            ]
+            StructDecl(nm, fields, dv) -> [
+                name = nm
+                kind = 23
+                let fi = 0
+                while fi < fields.len() [
+                    kids.push([fields[fi].name.clone(), "8"])
+                    fi = fi + 1
+                ]
+            ]
+            EnumDecl(nm, vs, dv) -> [
+                name = nm
+                kind = 10
+                let vi = 0
+                while vi < vs.len() [
+                    kids.push([vs[vi].name.clone(), "22"])
+                    vi = vi + 1
+                ]
+            ]
+            ImplDecl(nm, ms, tp) -> [
+                name = nm.clone()
+                kind = 5
+                let trait_name: Str = tp_trait_of(tp.clone())
+                let head: Str = nm.clone()
+                if head.len() > 7 and head.slice(0, 7) == "@trait:" [
+                    name = head.slice(7, head.len())
+                    kind = 11
+                ] elif trait_name != "" [
+                    name = trait_name + " for " + head
+                ] else [
+                    name = "impl " + head
+                ]
+                let mi = 0
+                while mi < ms.len() [
+                    match ms[mi].clone() [
+                        FunDecl(mn, mps, mrt, mbd, mpb, mtp, masy) -> [
+                            kids.push([mn, "6"])
+                        ]
+                        _ -> [
+                        ]
+                    ]
+                    mi = mi + 1
+                ]
+            ]
+            LetStmt(nm, lt, li, is_const) -> [
+                if is_const [
+                    name = nm
+                    kind = 14
+                ]
+            ]
+            _ -> [
+            ]
+        ]
+        if kind > 0 and start >= 0 and start < lines.len() [
+            let head_line: Str = lines[start].clone()
+            let key: Str = name
+            let sp: Int = 0
+            while sp < name.len() and name.char_at(sp) != " " [
+                sp = sp + 1
+            ]
+            if sp < name.len() [
+                key = name.slice(sp + 1, name.len())
+            ]
+            let col = lsp_find_word_col(head_line.clone(), key.clone())
+            let sel = lsp_range_json(start, col, col + key.len())
+            let full = lsp_range_json2(start, 0, stop, lines[stop].len())
+            let children = ""
+            let ki = 0
+            let kc = 0
+            while ki < kids.len() [
+                let kn: Str = kids[ki][0].clone()
+                let kl = start
+                let kcol = 0 - 1
+                while kl <= stop and kcol < 0 [
+                    kcol = lsp_find_word_col(lines[kl].clone(), kn.clone())
+                    if kcol < 0 [
+                        kl = kl + 1
+                    ]
+                ]
+                if kcol >= 0 [
+                    let kr = lsp_range_json(kl, kcol, kcol + kn.len())
+                    if kc > 0 [
+                        children = children + ","
+                    ]
+                    children = children + "{\"name\":" + json_escape_string(kn.clone()) + ",\"kind\":" + kids[ki][1].clone() + ",\"range\":" + kr + ",\"selectionRange\":" + kr + "}"
+                    kc = kc + 1
+                ]
+                ki = ki + 1
+            ]
+            if count > 0 [
+                out = out + ","
+            ]
+            out = out + "{\"name\":" + json_escape_string(name.clone()) + ",\"kind\":" + (kind as Str) + ",\"range\":" + full + ",\"selectionRange\":" + sel + ",\"children\":[" + children + "]}"
+            count = count + 1
+        ]
+        i = i + 1
+    ]
+    end "[" + out + "]"
 ]
