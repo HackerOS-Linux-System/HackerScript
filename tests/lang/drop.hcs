@@ -1,0 +1,18 @@
+struct R [
+    name: Str
+]
+impl Drop for R [
+    fun drop(self) [
+        log("drop " + self.name)
+    ]
+]
+fun use_it(r: R) [
+    log("uzywam " + r.name)
+]
+fun main() [
+    let r = R("a")
+    use_it(r)
+    use_it(r)
+    let q = r
+    log("koniec " + q.name)
+]
