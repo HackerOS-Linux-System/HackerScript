@@ -92,7 +92,10 @@ fun js_escape(s: Str) -> Str [
     let n = s.len()
     while i < n [
         let c = s.char_at(i)
-        if c == "\\" [
+        if c == "\0" and i + 2 < n and s.char_at(i + 1) == "u" and s.char_at(i + 2) == "{" [
+            !! 0.7: znacznik `\u{..}` z leksera
+            out = out + "\\"
+        ] elif c == "\\" [
             out = out + "\\\\"
         ] elif c == "\"" [
             out = out + "\\\""
@@ -558,6 +561,10 @@ impl JsGen [
                 end "(" + op + x + ")"
             ]
             Call(callee, args) -> [
+                if expr_as_ident_name(callee.clone()) == "__fmt" [
+                    self.fail("format w f\"{wyrazenie:format}\"")
+                    end "\"\""
+                ]
                 end self.call(callee.clone(), args.clone())
             ]
             Index(target, idx) -> [
