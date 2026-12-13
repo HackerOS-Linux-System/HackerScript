@@ -127,8 +127,7 @@ protokół JSON-RPC bezpośrednio.
 ## 0.6 — rename, references, documentSymbol
 
 Status: **zaimplementowane, sprawdzone surowym JSON-RPC po stdio**
-(skrypt `scripts/lsp_check.py`, uruchamiany w `scripts/verify.sh`; to nadal NIE jest test w
-prawdziwym edytorze).
+(ręcznie; to nie jest test w prawdziwym edytorze, a `tests/run.sh` nie obejmuje LSP).
 
 Implementacja nadal skanuje tekst (`lsp_features.hcs`): słowo pod kursorem
 jest dopasowywane jako CAŁE słowo w każdej linii, z pominięciem literałów
@@ -178,6 +177,12 @@ tylko otwarty dokument.
 Naprawiony przy okazji błąd: diagnostyka parsera (`[hackerc-self] parser: ...`) trafiała na
 **stdout**, co psuło ramkowanie protokołu, gdy edytowany dokument miał błąd składni; teraz idzie na
 stderr.
+
+## 0.7 — diagnostyka jak w `hackerc check`, f-stringi, `trait`
+
+Diagnostyki z edytora obejmuja analize semantyczna (E0020-E0025), z definicjami z pozostalych
+plikow projektu czytanymi z dysku. `rename`/`references` widza zmienne uzyte w `f"{...}"`,
+`documentSymbol` pokazuje `trait`. Nawigacja nadal dziala na tekscie, nie na AST.
 
 ## 0.7 — rename / references w całym workspace
 
