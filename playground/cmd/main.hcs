@@ -28,8 +28,7 @@ fun parse_source(source: Str) -> Program [
 !!! albo pelny raport diagnostyk (styl Rust/Elm - fragment kodu +
 !!! karetka, patrz `render_many`) zakonczony podsumowaniem liczby
 !!! bledow/warningow. Ta funkcja jest CALYM publicznym API playgrounda
-!!! - patrz `@wasm_export` ponizej i `playground/web/main.js`
-!!! (`wasm.check_source(src)`).
+!!! - patrz `@wasm_export` ponizej (z JS: `wasm.check_source(src)`).
 @wasm_export
 fun check_source(source: Str) -> Str [
     let program = parse_source(source)
