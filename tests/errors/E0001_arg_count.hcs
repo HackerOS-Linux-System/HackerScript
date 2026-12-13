@@ -1,0 +1,6 @@
+fun add(a: Int, b: Int) -> Int [
+    end a + b
+]
+fun main() [
+    log(add(1))
+]
