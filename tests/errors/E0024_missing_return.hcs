@@ -1,0 +1,8 @@
+fun f(a: Int) -> Int [
+    if a > 0 [
+        end 1
+    ]
+]
+fun main() [
+    log(f(1))
+]
