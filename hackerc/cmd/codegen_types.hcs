@@ -1,0 +1,260 @@
+include <ast_nodes>
+include <typeinfer>
+include <codegen_sandbox>
+include <typecheck>
+include <codegen>
+
+!!! -- Renderowanie typow (parytet z `rust_type()`) ----------------------
+
+fun is_scalar_type_name(n: Str) -> Bool [
+    end n == "Int" or n == "Float" or n == "Str" or n == "Bool" or n == "Void"
+]
+
+!!! Parytet z `RUST_TYPE_MAP`.
+fun rust_scalar_name(n: Str) -> Str [
+    if n == "Int" [
+        end "i64"
+    ]
+    if n == "Float" [
+        end "f64"
+    ]
+    if n == "Str" [
+        end "String"
+    ]
+    if n == "Bool" [
+        end "bool"
+    ]
+    end "()"
+]
+
+!!! Czy `t` ma ustawione `.generic` (odpowiednik `t.generic is not
+!!! None` w Pythonie) - patrz uwaga projektowa na gorze pliku: `t` tu
+!!! MOZE byc referencja (parametr funkcji), stad `.clone()` PRZED
+!!! dopasowaniem.
+fun type_ref_has_generic(t: TypeRef) -> Bool [
+    match t.generic.clone() [
+        Some(inner) -> [
+            end true
+        ]
+        None -> [
+            end false
+        ]
+    ]
+]
+
+!!! **BUG ZNALEZIONY I NAPRAWIONY W TEJ SESJI** (patrz docs/ROADMAP.md):
+!!! pierwotna wersja tej funkcji probowala ZWROCIC `inner` (typu
+!!! `Box<TypeRef>`, bo `.generic` to WLASNE, samo-referencyjne pole
+!!! TypeRef - Boxowane) jako `TypeRef` (odpakowane) - Rust NIE MA
+!!! zadnego sposobu automatycznego "odpakowania" `Box<T>` -> `T` przy
+!!! ZWRACANIU wartosci (w przeciwienstwie do `&Box<T> -> &T` przy
+!!! PRZEKAZANIU ARGUMENTU) - i HackerScript nie ma operatora `*`, wiec
+!!! nie da sie tego zrobic jawnie. **Nie istnieje bezpieczny sposob
+!!! napisania funkcji "zwroc mi TypeRef z Option<TypeRef>-owego pola
+!!! innego TypeRef" w tym bootstrapie** - jedyne bezpieczne operacje na
+!!! `inner: Box<TypeRef>` to (a) dostep do POLA (`inner.name`, auto-
+!!! derefuje) i (b) przekazanie go DALEJ jako ARGUMENT innej funkcji
+!!! (koercja `Box<T> -> &T`). Dlatego ta funkcja zostala CALKOWICIE
+!!! USUNIETA - w jej miejsce sa DWIE bezpieczne, wezsze funkcje nizej:
+!!! `type_ref_generic_name` (zwraca tylko `.name`, Str - bezpieczne,
+!!! bo Str NIE jest czescia grafu cykli TypeRef) i
+!!! `rust_type_name_of_generic`/`_of_generic2` (laczy odpakowanie Z
+!!! rekurencyjnym wywolaniem `rust_type_name` W JEDNYM kroku, bez
+!!! nigdy "zwracania" samego TypeRef).
+
+!!! Zwraca TYLKO `.generic.name` (Str) - bezpieczne, bo `Str` nie jest
+!!! czescia grafu samo-referencji `TypeRef` (patrz uwaga wyzej).
+fun type_ref_generic_name(t: TypeRef) -> Str [
+    match t.generic.clone() [
+        Some(inner) -> [
+            end inner.name + ""
+        ]
+        None -> [
+            end ""
+        ]
+    ]
+]
+
+fun type_ref_has_generic2(t: TypeRef) -> Bool [
+    match t.generic2.clone() [
+        Some(inner) -> [
+            end true
+        ]
+        None -> [
+            end false
+        ]
+    ]
+]
+
+!!! Renderuje `TypeRef` na tekst typu Rust - parytet z `rust_type()`.
+!!! `t` jest PARAMETREM (nie `self.pole`), wiec bezposrednie porownania
+!!! `t.name == "..."` sa bezpieczne (borrow, nie ruch) - tylko
+!!! DOPASOWANIE (`match`) `.generic`/`.generic2` wymaga obejscia przez
+!!! `rust_type_name_of_generic`/`_of_generic2` (definicje PONIZEJ tej
+!!! funkcji, ale HackerScript nie wymaga kolejnosci - patrz wczesniejsze
+!!! przyklady wzajemnej rekurencji miedzy plikami tej sesji).
+!!!
+!!! W przeciwienstwie do `rust_type()` w Pythonie, ktora RZUCA
+!!! `CodegenError` na nieprawidlowy typ, ta wersja (bootstrap bez
+!!! wyjatkow, patrz "Ograniczenia") po prostu `log`-uje ostrzezenie i
+!!! zwraca najlepsze przyblizenie - PRAWDZIWE zglaszanie bledow czeka
+!!! na podpiecie `diagnostics.hcs`.
+!!!
+!!! **Bierze `sigs: Signatures` (NIE osobne `structs: Dict<...>`/
+!!! `enums: Dict<...>`)** - `Dict<K,V>` NIE jest "refable" w tym
+!!! codegen (`_is_refable` uznaje za referencyjne tylko `Str`/`List`/
+!!! znane struct/enum - `Dict` pominiety, prawdopodobnie przeoczenie w
+!!! oryginale), wiec parametr typu `Dict<...>` byl by przekazywany
+!!! PRZEZ WARTOSC (przenoszony/moved) - a ta funkcja uzywa
+!!! `structs`/`enums` WIELOKROTNIE w JEDNYM wywolaniu (np. renderujac
+!!! `Dict<K,V>` trzeba dwa razy rekurencyjnie wywolac `rust_type_name`
+!!! z TYMI SAMYMI mapami) - drugie uzycie po pierwszym `move`
+!!! bylo by bledem kompilacji Rust ("value used after move"). `sigs:
+!!! Signatures` OMIJA to, bo `Signatures` to STRUCT (WIEC "refable" -
+!!! przekazywany jako `&Signatures`), a `sigs.structs.contains(...)`
+!!! to tylko POZYCZENIE (`&sigs.structs`), nie przeniesienie - mozna
+!!! go robic dowolnie wiele razy. **Bug znaleziony i naprawiony w TEJ
+!!! sesji** - patrz docs/ROADMAP.md.
+fun rust_type_name(t: TypeRef, sigs: Signatures, type_params: List<Str>) -> Str [
+    if list_contains_str(type_params, t.name) [
+        end t.name
+    ]
+    if t.name == "TupleEnd" [
+        end "()"
+    ]
+    if t.name == "Tuple" [
+        !!! (0.7) krotka `(A, B)` -> `(A, B)`; jednoelementowa `(A,)`
+        let tup_elems = tuple_type_elems(t.clone())
+        let tup_parts: List<Str> = []
+        let tpi = 0
+        while tpi < tup_elems.len() [
+            tup_parts.push(rust_type_name(tup_elems[tpi].clone(), sigs, type_params))
+            tpi = tpi + 1
+        ]
+        if tup_parts.len() == 1 [
+            end "(" + tup_parts[0].clone() + ",)"
+        ]
+        end "(" + join_str_list(tup_parts, ", ") + ")"
+    ]
+    if t.name == "Fn" [
+        !!! (0.7) typ domkniecia `Fn(A, B) -> R` -> `impl Fn(A, B) -> R`
+        let fn_ps: List<Str> = []
+        match t.generic.clone() [
+            Some(fg) -> [
+                let fn_elems = tuple_type_elems(fg)
+                let fpi = 0
+                while fpi < fn_elems.len() [
+                    fn_ps.push(rust_type_name(fn_elems[fpi].clone(), sigs, type_params))
+                    fpi = fpi + 1
+                ]
+            ]
+            None -> [
+            ]
+        ]
+        let fn_ret = ""
+        match t.generic2.clone() [
+            Some(fr) -> [
+                if fr.name != "TupleEnd" [
+                    fn_ret = " -> " + rust_type_name(fr, sigs, type_params)
+                ]
+            ]
+            None -> [
+            ]
+        ]
+        end "impl Fn(" + join_str_list(fn_ps, ", ") + ")" + fn_ret
+    ]
+    if t.name == "List" [
+        if not type_ref_has_generic(t) [
+            log("[hackerc-self] codegen: 'List' wymaga typu elementu, np. List<Int>")
+            end "Vec<()>"
+        ]
+        end "Vec<" + rust_type_name_of_generic(t, sigs, type_params) + ">"
+    ]
+    if t.name == "Dict" [
+        if not type_ref_has_generic(t) or not type_ref_has_generic2(t) [
+            log("[hackerc-self] codegen: 'Dict' wymaga dwoch typow, np. Dict<Str, Int>")
+            end "std::collections::HashMap<(), ()>"
+        ]
+        end "std::collections::HashMap<" + rust_type_name_of_generic(t, sigs, type_params) + ", " + rust_type_name_of_generic2(t, sigs, type_params) + ">"
+    ]
+    !!! DODANE (ta runda, patrz docs/ROADMAP.md sekcja 1 - "brak typu
+    !!! Set"). Mapowane na `std::collections::HashSet<T>` - parytet z
+    !!! `Dict` -> `HashMap` powyzej, ale z JEDNYM typem generycznym (jak
+    !!! `List`). Konstruktor pusty to builtin `set()` (patrz `gen_call`
+    !!! w `codegen.hcs`, parytet z `dict()`/`[]`), metody `.insert()`/
+    !!! `.contains()`/`.remove()`/`.len()` - patrz nizej w tym pliku.
+    !! ROZBUDOWA (coroutines) - `Chan<T>` -> `HksChan<T>` (patrz hackerc/cmd/async_rt.hcs).
+    if t.name == "Chan" [
+        if not type_ref_has_generic(t) [
+            log("[hackerc-self] codegen: 'Chan' wymaga typu elementu, np. Chan<Int>")
+            end "HksChan<()>"
+        ]
+        end "HksChan<" + rust_type_name_of_generic(t, sigs, type_params) + ">"
+    ]
+    if t.name == "Set" [
+        if not type_ref_has_generic(t) [
+            log("[hackerc-self] codegen: 'Set' wymaga typu elementu, np. Set<Str>")
+            end "std::collections::HashSet<()>"
+        ]
+        end "std::collections::HashSet<" + rust_type_name_of_generic(t, sigs, type_params) + ">"
+    ]
+    if t.name == "Option" [
+        if not type_ref_has_generic(t) [
+            log("[hackerc-self] codegen: 'Option' wymaga typu wartosci, np. Option<Int>")
+            end "Option<()>"
+        ]
+        end "Option<" + rust_type_name_of_generic(t, sigs, type_params) + ">"
+    ]
+    if t.name == "Result" [
+        if not type_ref_has_generic(t) or not type_ref_has_generic2(t) [
+            log("[hackerc-self] codegen: 'Result' wymaga dwoch typow, np. Result<Str, Str>")
+            end "Result<(), ()>"
+        ]
+        end "Result<" + rust_type_name_of_generic(t, sigs, type_params) + ", " + rust_type_name_of_generic2(t, sigs, type_params) + ">"
+    ]
+    if is_scalar_type_name(t.name) [
+        end rust_scalar_name(t.name)
+    ]
+    if sigs.structs.contains(t.name) [
+        if type_ref_has_generic(t) [
+            end t.name + "<" + rust_type_name_of_generic(t, sigs, type_params) + ">"
+        ]
+        end t.name
+    ]
+    if sigs.enums.contains(t.name) [
+        if type_ref_has_generic(t) [
+            end t.name + "<" + rust_type_name_of_generic(t, sigs, type_params) + ">"
+        ]
+        end t.name
+    ]
+    log("[hackerc-self] codegen: nieznany typ '" + t.name + "' (dozwolone: Int, Float, Str, Bool, Void, List<T>, Dict<K,V>, Option<T>, Result<T,E>, lub nazwa znanego struct/enum/parametru generycznego)")
+    end t.name
+]
+
+!!! Odpakowuje `.generic`/`.generic2` I OD RAZU rekurencyjnie woa
+!!! `rust_type_name` NA WYNIKU, wszystko w JEDNYM kroku - `inner: Box<
+!!! TypeRef>` nigdy nie "ucieka" z tej funkcji jako zwracana wartosc
+!!! (co bylo pierwotnym bledem - patrz uwaga przy usunietym
+!!! `type_ref_generic` wyzej), tylko od razu jest PRZEKAZANE JAKO
+!!! ARGUMENT do `rust_type_name` (bezpieczna koercja `Box<T> -> &T`).
+fun rust_type_name_of_generic(t: TypeRef, sigs: Signatures, type_params: List<Str>) -> Str [
+    match t.generic.clone() [
+        Some(inner) -> [
+            end rust_type_name(inner, sigs, type_params)
+        ]
+        None -> [
+            end "()"
+        ]
+    ]
+]
+
+fun rust_type_name_of_generic2(t: TypeRef, sigs: Signatures, type_params: List<Str>) -> Str [
+    match t.generic2.clone() [
+        Some(inner) -> [
+            end rust_type_name(inner, sigs, type_params)
+        ]
+        None -> [
+            end "()"
+        ]
+    ]
+]
