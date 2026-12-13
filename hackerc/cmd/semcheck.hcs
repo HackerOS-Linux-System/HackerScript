@@ -1,0 +1,801 @@
+include <ast_nodes>
+include <diagnostics>
+include <typeinfer>
+include <typecheck>
+
+!!! Analiza semantyczna na calym projekcie (check / build / lint / lsp).
+!!!
+!!! Uzupelnia `check_program` (jeden plik) o bledy, ktore dotad wychodzily dopiero
+!!! z `cargo` na wygenerowanym Ruscie:
+!!!   E0020  niezdefiniowana zmienna
+!!!   E0021  nieznana funkcja
+!!!   E0022  nieznane pole albo metoda struktury
+!!!   E0023  niepelny `match`
+!!!   E0024  nie wszystkie sciezki funkcji koncza sie `end <wartosc>`
+!!!   E0025  zly typ zwracanej wartosci
+!!! Diagnozowany jest tylko plik wejsciowy; pozostale pliki projektu daja nazwy.
+!!! `lenient` = projekt ma zrodla nazw niewidoczne dla analizy (native, direct,
+!!! hlib bez listy `import`, FFI) - wtedy E0020/E0021 sa tylko ostrzezeniami.
+
+struct SemChecker [
+    sigs: Signatures,
+    globals: Dict<Str, Bool>,
+    dup_structs: Dict<Str, Bool>,
+    methods: Dict<Str, Bool>,
+    vars: Dict<Str, Option<TypeRef>>,
+    lines: List<Str>,
+    pos_lines: List<Int>,
+    pos_cols: List<Int>,
+    pos_tags: List<Str>,
+    idx: Int,
+    cur_line: Int,
+    cur_col: Int,
+    ret_type: Option<TypeRef>,
+    lenient: Bool,
+    diags: List<Diagnostic>
+]
+
+fun sem_is_primitive(name: Str) -> Bool [
+    end name == "Int" or name == "Float" or name == "Str" or name == "Bool"
+]
+
+!!! Czy instrukcje `stmts` zawsze koncza sie wyjsciem z funkcji.
+fun sem_diverges(stmts: List<Stmt>) -> Bool [
+    let i = 0
+    while i < stmts.len() [
+        if sem_stmt_diverges(stmts[i].clone()) [
+            end true
+        ]
+        i = i + 1
+    ]
+    end false
+]
+
+fun sem_stmt_diverges(s: Stmt) -> Bool [
+    match s [
+        ReturnStmt(_v) -> [
+            end true
+        ]
+        IfStmt(_c, body, elifs, else_body) -> [
+            if not sem_diverges(body.clone()) [
+                end false
+            ]
+            let i = 0
+            while i < elifs.len() [
+                let arm = elifs[i].clone()
+                if not sem_diverges(arm.body.clone()) [
+                    end false
+                ]
+                i = i + 1
+            ]
+            match else_body [
+                Some(eb) -> [
+                    end sem_diverges(eb.clone())
+                ]
+                None -> [
+                    end false
+                ]
+            ]
+        ]
+        MatchStmt(_subj, arms) -> [
+            let m = 0
+            while m < arms.len() [
+                let arm = arms[m].clone()
+                if not sem_diverges(arm.body.clone()) [
+                    end false
+                ]
+                m = m + 1
+            ]
+            end arms.len() > 0
+        ]
+        WhileStmt(cond, body) -> [
+            match cond [
+                BoolLit(v) -> [
+                    let forever: Bool = v.clone()
+                    end forever and not sem_has_break(body.clone())
+                ]
+                _ -> [
+                    end false
+                ]
+            ]
+        ]
+        ManualBlock(body) -> [
+            end sem_diverges(body.clone())
+        ]
+        DirectBlock(_l) -> [
+            end true
+        ]
+        ExprStmt(e) -> [
+            match e [
+                Call(callee, _args) -> [
+                    let n = expr_as_ident_name(callee.clone())
+                    end n == "exit" or n == "panic" or n == "__native__" or n == "__direct__" or n == "__fast_direct__" or n == "__sandbox__"
+                ]
+                _ -> [
+                    end false
+                ]
+            ]
+        ]
+        _ -> [
+            end false
+        ]
+    ]
+]
+
+!!! `break` nalezacy do TEJ petli (nie do zagniezdzonej).
+fun sem_has_break(stmts: List<Stmt>) -> Bool [
+    let i = 0
+    while i < stmts.len() [
+        match stmts[i].clone() [
+            BreakStmt -> [
+                end true
+            ]
+            IfStmt(_c, body, elifs, else_body) -> [
+                if sem_has_break(body.clone()) [
+                    end true
+                ]
+                let j = 0
+                while j < elifs.len() [
+                    let arm = elifs[j].clone()
+                    if sem_has_break(arm.body.clone()) [
+                        end true
+                    ]
+                    j = j + 1
+                ]
+                match else_body [
+                    Some(eb) -> [
+                        if sem_has_break(eb.clone()) [
+                            end true
+                        ]
+                    ]
+                    None -> [
+                    ]
+                ]
+            ]
+            MatchStmt(_s, arms) -> [
+                let m = 0
+                while m < arms.len() [
+                    let arm = arms[m].clone()
+                    if sem_has_break(arm.body.clone()) [
+                        end true
+                    ]
+                    m = m + 1
+                ]
+            ]
+            ManualBlock(body) -> [
+                if sem_has_break(body.clone()) [
+                    end true
+                ]
+            ]
+            _ -> [
+            ]
+        ]
+        i = i + 1
+    ]
+    end false
+]
+
+impl SemChecker [
+    fun report(self, severity: Str, code: Str, message: Str, word: Str) [
+        let col = 0
+        if self.cur_line > 0 and self.cur_line <= self.lines.len() and word != "" [
+            col = find_word_col(self.lines[self.cur_line - 1].clone(), word.clone(), 0) + 1
+        ]
+        self.diags.push(Diagnostic(severity, code, message, self.cur_line, col, max_int(1, word.len()), ""))
+    ]
+
+    fun name_severity(self) -> Str [
+        if self.lenient [
+            end "warning"
+        ]
+        end "error"
+    ]
+
+    fun known_name(self, name: Str) -> Bool [
+        if name.len() >= 2 and name.slice(0, 2) == "__" [
+            end true
+        ]
+        end self.vars.contains(name) or self.globals.contains(name) or self.sigs.functions.contains(name) or self.sigs.structs.contains(name) or self.sigs.enums.contains(name) or self.sigs.variant_owner.contains(name) or is_builtin_func(name) or name == "self" or name == "panic" or name == "Ok" or name == "Err" or name == "Some" or name == "None"
+    ]
+
+    !!! Ustawia biezaca pozycje na instrukcje `s` (tabela pozycji parsera jest w
+    !!! kolejnosci pre-order, a ten visitor odwiedza instrukcje w tej samej).
+    fun enter(self, s: Stmt) [
+        let my = self.idx
+        self.idx = self.idx + 1
+        if my < self.pos_tags.len() and self.pos_tags[my] == stmt_tag(s.clone()) [
+            self.cur_line = self.pos_lines[my]
+            self.cur_col = self.pos_cols[my]
+        ]
+    ]
+
+    !!! Blok z wlasnym zakresem zmiennych.
+    fun visit_block(self, stmts: List<Stmt>) [
+        let saved = self.vars.clone()
+        let i = 0
+        while i < stmts.len() [
+            self.visit_stmt(stmts[i].clone())
+            i = i + 1
+        ]
+        self.vars = saved
+    ]
+
+    fun visit_stmt(self, s: Stmt) [
+        self.enter(s.clone())
+        match s.clone() [
+            LetStmt(name, type_ref, value, _is_const) -> [
+                let inferred: Option<TypeRef> = none()
+                match value [
+                    Some(v) -> [
+                        self.visit_expr(v.clone())
+                        inferred = infer_expr_type_sv(v.clone(), self.sigs, self.vars)
+                    ]
+                    None -> [
+                    ]
+                ]
+                match type_ref [
+                    Some(t) -> [
+                        self.vars.insert(name.clone(), some(t.clone()))
+                    ]
+                    None -> [
+                        self.vars.insert(name.clone(), inferred)
+                    ]
+                ]
+            ]
+            AssignStmt(target, _op, value) -> [
+                self.visit_expr(value.clone())
+                self.visit_expr(target.clone())
+            ]
+            IfStmt(cond, body, elifs, else_body) -> [
+                self.visit_expr(cond.clone())
+                self.visit_block(body.clone())
+                let i = 0
+                while i < elifs.len() [
+                    let arm = elifs[i].clone()
+                    self.visit_expr(arm.cond.clone())
+                    self.visit_block(arm.body.clone())
+                    i = i + 1
+                ]
+                match else_body [
+                    Some(eb) -> [
+                        self.visit_block(eb.clone())
+                    ]
+                    None -> [
+                    ]
+                ]
+            ]
+            WhileStmt(cond, body) -> [
+                self.visit_expr(cond.clone())
+                self.visit_block(body.clone())
+            ]
+            ForStmt(var, iterable, body) -> [
+                self.visit_expr(iterable.clone())
+                let saved = self.vars.clone()
+                let names = for_var_names(var.clone())
+                let k = 0
+                while k < names.len() [
+                    self.vars.insert(names[k].clone(), none())
+                    k = k + 1
+                ]
+                self.visit_block(body.clone())
+                self.vars = saved
+            ]
+            ReturnStmt(value) -> [
+                match value [
+                    Some(v) -> [
+                        self.visit_expr(v.clone())
+                        self.check_return_type(v.clone())
+                    ]
+                    None -> [
+                    ]
+                ]
+            ]
+            ExprStmt(e) -> [
+                self.visit_expr(e.clone())
+            ]
+            ManualBlock(body) -> [
+                self.visit_block(body.clone())
+            ]
+            MatchStmt(subject, arms) -> [
+                self.visit_expr(subject.clone())
+                self.check_exhaustive(arms.clone())
+                let m = 0
+                while m < arms.len() [
+                    let arm = arms[m].clone()
+                    let saved = self.vars.clone()
+                    let b = 0
+                    while b < arm.binds.len() [
+                        self.vars.insert(arm.binds[b].clone(), none())
+                        b = b + 1
+                    ]
+                    self.visit_block(arm.body.clone())
+                    self.vars = saved
+                    m = m + 1
+                ]
+            ]
+            FunDecl(name, params, ret, body, _pub, _tp, _as) -> [
+                self.visit_fun(name.clone(), params.clone(), ret.clone(), body.clone(), none())
+            ]
+            ImplDecl(struct_name, methods, _tp) -> [
+                let owner: Str = struct_name.clone()
+                let is_trait = owner.len() > 7 and owner.slice(0, 7) == "@trait:"
+                let j = 0
+                while j < methods.len() [
+                    let m = methods[j].clone()
+                    self.enter(m.clone())
+                    match m [
+                        FunDecl(name, params, ret, body, _pub, _tp2, _as) -> [
+                            if not is_trait or not is_bodyless_marker(body.clone()) [
+                                self.visit_fun(name.clone(), params.clone(), ret.clone(), body.clone(), some(TypeRef(struct_name.clone(), none(), none())))
+                            ]
+                        ]
+                        _ -> [
+                        ]
+                    ]
+                    j = j + 1
+                ]
+            ]
+            _ -> [
+            ]
+        ]
+    ]
+
+    fun visit_fun(self, name: Str, params: List<Param>, ret: Option<TypeRef>, body: List<Stmt>, self_type: Option<TypeRef>) [
+        let header_line = self.cur_line
+        let saved = self.vars.clone()
+        let saved_ret = self.ret_type.clone()
+        self.ret_type = ret.clone()
+        let i = 0
+        while i < params.len() [
+            let p = params[i].clone()
+            if p.name == "self" [
+                self.vars.insert("self", self_type.clone())
+            ] else [
+                self.vars.insert(p.name.clone(), p.type_ref.clone())
+            ]
+            i = i + 1
+        ]
+        self.visit_block(body.clone())
+        match ret [
+            Some(rt) -> [
+                !! Brak jakiegokolwiek `end <wartosc>` zglasza juz E0002.
+                if has_value_return(body.clone()) and not sem_diverges(body.clone()) [
+                    self.cur_line = header_line
+                    self.report("error", "E0024", "funkcja '" + name + "' zwraca " + rt.name + ", ale nie wszystkie sciezki koncza sie 'end <wartosc>'", name.clone())
+                ]
+            ]
+            None -> [
+            ]
+        ]
+        self.ret_type = saved_ret
+        self.vars = saved
+    ]
+
+    fun check_return_type(self, v: Expr) [
+        match self.ret_type.clone() [
+            Some(want) -> [
+                match infer_expr_type_sv(v.clone(), self.sigs, self.vars) [
+                    Some(got) -> [
+                        let both = sem_is_primitive(want.name.clone()) and sem_is_primitive(got.name.clone()) and want.name != got.name
+                        let prim_vs_struct = sem_is_primitive(want.name.clone()) and self.sigs.structs.contains(got.name.clone())
+                        let struct_vs_prim = self.sigs.structs.contains(want.name.clone()) and sem_is_primitive(got.name.clone())
+                        if both or prim_vs_struct or struct_vs_prim [
+                            self.report("error", "E0025", "funkcja zwraca " + want.name + ", a 'end' podaje " + got.name, "end")
+                        ]
+                    ]
+                    None -> [
+                    ]
+                ]
+            ]
+            None -> [
+            ]
+        ]
+    ]
+
+    !!! Wariant jest pokryty, gdy ma galaz; `_` pokrywa reszte. Nazwy wariantow
+    !!! moga sie powtarzac miedzy enumami, wiec blad tylko gdy ZADEN pasujacy
+    !!! enum nie jest pokryty w calosci.
+    fun check_exhaustive(self, arms: List<MatchArm>) [
+        let seen: Dict<Str, Bool> = dict()
+        let names: List<Str> = []
+        let m = 0
+        while m < arms.len() [
+            let arm = arms[m].clone()
+            if arm.variant == "_" [
+                end
+            ]
+            seen.insert(arm.variant.clone(), true)
+            names.push(arm.variant.clone())
+            m = m + 1
+        ]
+        if names.len() == 0 [
+            end
+        ]
+        let candidates: List<List<Str>> = []
+        let option_set: List<Str> = ["Some", "None"]
+        let result_set: List<Str> = ["Ok", "Err"]
+        candidates.push(option_set)
+        candidates.push(result_set)
+        let k = 0
+        while k < self.sigs.enum_names.len() [
+            match self.sigs.enums.fetch(self.sigs.enum_names[k].clone()) [
+                Some(decl) -> [
+                    match decl [
+                        EnumDecl(_n, variants, _tp) -> [
+                            let vs: List<Str> = []
+                            let v = 0
+                            while v < variants.len() [
+                                let ev = variants[v].clone()
+                                vs.push(ev.name.clone())
+                                v = v + 1
+                            ]
+                            candidates.push(vs)
+                        ]
+                        _ -> [
+                        ]
+                    ]
+                ]
+                None -> [
+                ]
+            ]
+            k = k + 1
+        ]
+        let missing = ""
+        let matched = false
+        let c = 0
+        while c < candidates.len() [
+            let set_names: List<Str> = candidates[c].clone()
+            let contains_all = true
+            let a = 0
+            while a < names.len() [
+                if not sem_list_has(set_names.clone(), names[a].clone()) [
+                    contains_all = false
+                ]
+                a = a + 1
+            ]
+            if contains_all [
+                matched = true
+                let lacking = ""
+                let b = 0
+                while b < set_names.len() [
+                    if not seen.contains(set_names[b].clone()) [
+                        if lacking != "" [
+                            lacking = lacking + ", "
+                        ]
+                        lacking = lacking + set_names[b]
+                    ]
+                    b = b + 1
+                ]
+                if lacking == "" [
+                    end
+                ]
+                missing = lacking
+            ]
+            c = c + 1
+        ]
+        if matched [
+            self.report("error", "E0023", "niepelny 'match': brakuje galezi " + missing + " (albo '_')", "match")
+        ]
+    ]
+
+    fun check_field(self, target: Expr, name: Str, is_call: Bool) [
+        match infer_expr_type_sv(target.clone(), self.sigs, self.vars) [
+            Some(t) -> [
+                let sname: Str = t.name.clone()
+                if self.dup_structs.contains(sname.clone()) [
+                    end
+                ]
+                match self.sigs.structs.fetch(sname.clone()) [
+                    Some(decl) -> [
+                        let fields = struct_decl_fields(decl.clone())
+                        let i = 0
+                        while i < fields.len() [
+                            let f = fields[i].clone()
+                            if f.name == name [
+                                end
+                            ]
+                            i = i + 1
+                        ]
+                        if is_call [
+                            if self.methods.contains(sname + "::" + name) or name == "clone" or name == "to_string" or name == "eq" or name == "cmp" [
+                                end
+                            ]
+                            self.report("error", "E0022", "struktura '" + sname + "' nie ma metody '" + name + "'", name.clone())
+                        ] else [
+                            self.report("error", "E0022", "struktura '" + sname + "' nie ma pola '" + name + "'", name.clone())
+                        ]
+                    ]
+                    None -> [
+                    ]
+                ]
+            ]
+            None -> [
+            ]
+        ]
+    ]
+
+    fun visit_list(self, items: List<Expr>) [
+        let i = 0
+        while i < items.len() [
+            self.visit_expr(items[i].clone())
+            i = i + 1
+        ]
+    ]
+
+    fun visit_expr(self, e: Expr) [
+        match e.clone() [
+            IdentExpr(name) -> [
+                if not self.known_name(name.clone()) [
+                    self.report(self.name_severity(), "E0020", "niezdefiniowana zmienna '" + name + "'", name.clone())
+                ]
+            ]
+            BinOp(_op, left, right) -> [
+                self.visit_expr(left.clone())
+                self.visit_expr(right.clone())
+            ]
+            UnaryOp(_op, operand) -> [
+                self.visit_expr(operand.clone())
+            ]
+            Call(callee, args) -> [
+                let ident = expr_as_ident_name(callee.clone())
+                if ident != "" [
+                    if not self.known_name(ident.clone()) [
+                        self.report(self.name_severity(), "E0021", "nieznana funkcja '" + ident + "'", ident.clone())
+                    ]
+                ] else [
+                    self.visit_callee(callee.clone())
+                ]
+                self.visit_list(args.clone())
+            ]
+            Index(target, index) -> [
+                self.visit_expr(target.clone())
+                self.visit_expr(index.clone())
+            ]
+            Cast(target, _t) -> [
+                self.visit_expr(target.clone())
+            ]
+            TryOp(target) -> [
+                self.visit_expr(target.clone())
+            ]
+            Attr(target, name) -> [
+                self.visit_expr(target.clone())
+                self.check_field(target.clone(), name.clone(), false)
+            ]
+            ListLit(items) -> [
+                self.visit_list(items.clone())
+            ]
+            TupleLit(items) -> [
+                self.visit_list(items.clone())
+            ]
+            Lambda(params, ret, body) -> [
+                let saved = self.vars.clone()
+                let saved_ret = self.ret_type.clone()
+                let saved_line = self.cur_line
+                self.ret_type = ret.clone()
+                let i = 0
+                while i < params.len() [
+                    let p = params[i].clone()
+                    self.vars.insert(p.name.clone(), p.type_ref.clone())
+                    i = i + 1
+                ]
+                self.visit_block(body.clone())
+                self.vars = saved
+                self.ret_type = saved_ret
+                self.cur_line = saved_line
+            ]
+            TypeApp(inner, _targs) -> [
+                self.visit_expr(inner.clone())
+            ]
+            _ -> [
+            ]
+        ]
+    ]
+
+    !!! Callee, ktory nie jest zwykla nazwa: `obj.metoda(..)` albo wyrazenie.
+    fun visit_callee(self, callee: Expr) [
+        match callee.clone() [
+            Attr(target, name) -> [
+                self.visit_expr(target.clone())
+                self.check_field(target.clone(), name.clone(), true)
+            ]
+            _ -> [
+                self.visit_expr(callee.clone())
+            ]
+        ]
+    ]
+]
+
+fun sem_list_has(items: List<Str>, x: Str) -> Bool [
+    let i = 0
+    while i < items.len() [
+        if items[i] == x [
+            end true
+        ]
+        i = i + 1
+    ]
+    end false
+]
+
+!!! Czy plik ma zrodla nazw, ktorych analiza nie widzi.
+fun sem_has_opaque_source(prog: Program) -> Bool [
+    let i = 0
+    while i < prog.body.len() [
+        match prog.body[i].clone() [
+            GetImportStmt(source, _name, _version, details) -> [
+                if source == "pypi" or source == "npm" or source == "jsr" or source == "c" or source == "cpp" or source == "java" or source == "kotlin" or source == "go" or source == "auto" [
+                    end true
+                ]
+                if (source == "hlib" or source == "bit") and details.len() == 0 [
+                    end true
+                ]
+            ]
+            _ -> [
+            ]
+        ]
+        i = i + 1
+    ]
+    end false
+]
+
+!!! `program` = plik wejsciowy (diagnozowany), `others` = pozostale pliki projektu.
+fun semantic_check(program: Program, others: List<Program>, source: Str, opaque: Bool) -> List<Diagnostic> [
+    let all_body: List<Stmt> = []
+    let globals: Dict<Str, Bool> = dict()
+    let dup_structs: Dict<Str, Bool> = dict()
+    let seen_structs: Dict<Str, Bool> = dict()
+    let methods: Dict<Str, Bool> = dict()
+    let traits: Dict<Str, List<Stmt>> = dict()
+    let trait_impls: List<Str> = []
+    let lenient = opaque or sem_has_opaque_source(program.clone())
+
+    let programs: List<Program> = []
+    programs.push(program.clone())
+    let o = 0
+    while o < others.len() [
+        programs.push(others[o].clone())
+        o = o + 1
+    ]
+
+    let p = 0
+    while p < programs.len() [
+        let prog = programs[p].clone()
+        if sem_has_opaque_source(prog.clone()) [
+            lenient = true
+        ]
+        let i = 0
+        while i < prog.body.len() [
+            let s = prog.body[i].clone()
+            all_body.push(s.clone())
+            match s.clone() [
+                LetStmt(name, _t, _v, _c) -> [
+                    globals.insert(name.clone(), true)
+                ]
+                GetImportStmt(_src, _n, _ver, details) -> [
+                    let d = 0
+                    while d < details.len() [
+                        globals.insert(details[d].clone(), true)
+                        d = d + 1
+                    ]
+                ]
+                ImplDecl(owner_name, body, tps) -> [
+                    let sname: Str = owner_name.clone()
+                    if sname.len() > 7 and sname.slice(0, 7) == "@trait:" [
+                        traits.insert(sname.slice(7, sname.len()), body.clone())
+                    ] else [
+                        let tr = tp_trait_of(tps.clone())
+                        if tr != "" [
+                            trait_impls.push(sname + "|" + tr)
+                        ]
+                    ]
+                ]
+                StructDecl(name, _fields, _tp) -> [
+                    if seen_structs.contains(name.clone()) [
+                        dup_structs.insert(name.clone(), true)
+                    ]
+                    seen_structs.insert(name.clone(), true)
+                ]
+                _ -> [
+                ]
+            ]
+            i = i + 1
+        ]
+        p = p + 1
+    ]
+
+    let sigs = collect_signatures(Program(all_body.clone(), [], [], [], []))
+
+    let a = 0
+    while a < all_body.len() [
+        match all_body[a].clone() [
+            ImplDecl(sname, body, _tps) -> [
+                let j = 0
+                while j < body.len() [
+                    methods.insert(sname + "::" + fun_decl_name(body[j].clone()), true)
+                    j = j + 1
+                ]
+            ]
+            _ -> [
+            ]
+        ]
+        a = a + 1
+    ]
+    !! domyslne metody traitu sa dostepne na kazdym typie, ktory go implementuje
+    let t = 0
+    while t < trait_impls.len() [
+        let pair: Str = trait_impls[t].clone()
+        let bar = 0
+        while bar < pair.len() and pair.char_at(bar) != "|" [
+            bar = bar + 1
+        ]
+        match traits.fetch(pair.slice(bar + 1, pair.len())) [
+            Some(tm) -> [
+                let j = 0
+                while j < tm.len() [
+                    methods.insert(pair.slice(0, bar) + "::" + fun_decl_name(tm[j].clone()), true)
+                    j = j + 1
+                ]
+            ]
+            None -> [
+            ]
+        ]
+        t = t + 1
+    ]
+
+    let checker = SemChecker(sigs, globals, dup_structs, methods, dict(), split_lines(source), program.lines.clone(), program.cols.clone(), program.tags.clone(), 0, 0, 0, none(), lenient, [])
+    let i = 0
+    while i < program.body.len() [
+        checker.visit_stmt(program.body[i].clone())
+        i = i + 1
+    ]
+    !! tryby z wlasnym zestawem funkcji (website DSL, backend Kotlin/JS):
+    !! nazwy zna dopiero backend, wiec nie zglaszamy E0020/E0021
+    if not sem_has_own_builtins(program.clone()) [
+        end checker.diags.clone()
+    ]
+    let kept: List<Diagnostic> = []
+    let k = 0
+    while k < checker.diags.len() [
+        let d = checker.diags[k].clone()
+        if d.code != "E0020" and d.code != "E0021" [
+            kept.push(d)
+        ]
+        k = k + 1
+    ]
+    end kept
+]
+
+fun sem_has_own_builtins(prog: Program) -> Bool [
+    let i = 0
+    while i < prog.body.len() [
+        match prog.body[i].clone() [
+            UseStmt(key, _value) -> [
+                if key == "mode" or key == "lang" [
+                    end true
+                ]
+            ]
+            _ -> [
+            ]
+        ]
+        i = i + 1
+    ]
+    end false
+]
+
+!!! Laczy diagnostyki typechecka z analiza semantyczna (ta zastepuje W0002).
+fun with_semantic(base: List<Diagnostic>, semantic: List<Diagnostic>) -> List<Diagnostic> [
+    let out: List<Diagnostic> = []
+    let i = 0
+    while i < base.len() [
+        let d = base[i].clone()
+        if d.code != "W0002" [
+            out.push(d)
+        ]
+        i = i + 1
+    ]
+    let j = 0
+    while j < semantic.len() [
+        out.push(semantic[j].clone())
+        j = j + 1
+    ]
+    end out
+]
