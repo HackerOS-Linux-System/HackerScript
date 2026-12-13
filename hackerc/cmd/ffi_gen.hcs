@@ -1,7 +1,7 @@
 get <std:string> import <str_trim::str_split::str_join::str_ends_with::str_starts_with>
 
 !!! ffi_gen.hcs - generator fasady C-ABI (czysty HackerScript; zastepuje dawne `ffi_gen.rs`, ktory byl
-!!! wklejany do bloku `native {Rust}` w `ffi.hcs` przez `scripts/ffi_splice.py` - tamten mechanizm juz nie istnieje).
+!!! wklejany do bloku `native {Rust}` w `ffi.hcs` przez osobny skrypt - tego mechanizmu juz nie ma).
 !!!
 !!! Wejscie `ffg_generate(ir, lib, inst)`:
 !!!   ir   - tekst IR zapisany przez `ffi.hcs::ffi_ir` (jedna deklaracja na linie, pola rozdzielone `|`),
