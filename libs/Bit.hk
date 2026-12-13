@@ -1,6 +1,6 @@
 [package]
 -> name        => hackerscript-libs
--> version     => 0.6
+-> version     => 0.7
 -> description => Workspace bibliotek HackerScript, core i std, 100% kod w .hcs.
 -> license     => MIT
 -> lang        => HackerScript
