@@ -51,9 +51,8 @@
 !!                                              MUSI byc UTF-8); http_get() jest wbudowane w
 !!                                              kompilator, WYMAGA `get <crates:ureq::2>`
 !!
-!! Przyklady uruchamiane w weryfikacji repozytorium: docs/std-examples/.
 !! Czego jeszcze brakuje (podpisy, KDF pamieciochlonne, klient HTTP strumieniujacy...) -
 !! patrz docs/ROADMAP.md.
 
 !! Wersja biblioteki standardowej (zgodna z wersja kompilatora).
-const STD_VERSION: Str = "0.6"
+const STD_VERSION: Str = "0.7"
