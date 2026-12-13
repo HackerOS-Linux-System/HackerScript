@@ -34,7 +34,7 @@ enum Expr [
 !!! Jeden parametr `fun`/pole `struct` - `type_ref`/`default_expr` sa
 !!! `Option`, bo NIE KAZDY parametr ma jawna adnotacje typu (`self`) czy
 !!! wartosc domyslna (parytet z `type_: Optional[TypeRef]`/`default: Any
-!!! = None` w Param z ast_nodes.py - nazwy pol zmienione na
+!!! = None` w Param z wersji w Pythonie - nazwy pol zmienione na
 !!! `type_ref`/`default_expr`, bo `type`/`default` sa juz uzywane
 !!! gdzie indziej jako nazwy - patrz "Ograniczenia").
 struct Param [
@@ -79,7 +79,7 @@ struct MatchArm [
 ]
 
 !!! Instrukcje/deklaracje - WSZYSTKO, co moze zwrocic `parse_statement`
-!!! w parser.py, w JEDNYM enum (tak jak w Pythonie WSZYSTKIE te klasy
+!!! w wersji w Pythonie, w JEDNYM enum (tak jak w Pythonie WSZYSTKIE te klasy
 !!! dziedzicza po `Node` i po prostu ladują w tej samej liscie
 !!! `Program.body`). Zaden wariant nie odwoluje sie do `Stmt`
 !!! BEZPOSREDNIO (tylko przez `List<Stmt>`/`List<ElifArm>`/
@@ -152,7 +152,8 @@ struct Program [
     body: List<Stmt>,
     lines: List<Int>,
     cols: List<Int>,
-    tags: List<Str>
+    tags: List<Str>,
+    top_lines: List<Int>
 ]
 
 !!! Demonstracyjne uzycie - buduje reczne AST dla `fun add(a: Int, b:
@@ -165,7 +166,7 @@ fun main() [
     let b_param = Param("b", some(int_type.clone()), none())
     let body: List<Stmt> = [ReturnStmt(some(BinOp("+", IdentExpr("a"), IdentExpr("b"))))]
     let f = FunDecl("add", [a_param, b_param], some(int_type), body, false, [], false)
-    let prog = Program([f], [], [], [])
+    let prog = Program([f], [], [], [], [])
     log("instrukcje w programie:", prog.body.len())
 ]
 
