@@ -39,7 +39,7 @@ fun repeat_char(c: Str, n: Int) -> Str [
     end out
 ]
 
-!!! Reczny odpowiednik `source.splitlines() or [""]` z diagnostics.py.
+!!! Reczny odpowiednik `source.splitlines() or [""]` z wersji w Pythonie.
 !!! Dzieli po `\n`, CICHO POMIJAJAC `\r` (parytet dla linii `\r\n` -
 !!! oba znaki razem liczą się jako JEDNO zakonczenie linii, tak jak w
 !!! Pythonowym splitlines() - ale patrz "Ograniczenia" co do SAMOTNEGO
@@ -112,7 +112,7 @@ fun split_lines(source: Str) -> List<Str> [
 ]
 
 !!! Renderuje JEDEN komunikat diagnostyczny - parytet z wolna funkcja
-!!! `render(...)` w diagnostics.py. `code` moze byc pustym Str (`""`)
+!!! `render(...)` w wersji w Pythonie. `code` moze byc pustym Str (`""`)
 !!! - odpowiednik `code: str | None = None` w Pythonie (HackerScript w
 !!! tej wersji bootstrapu nie ma `Option<Str>` na tyle wygodnego w
 !!! uzyciu tutaj, wiec pusty string gra role "brak kodu", patrz
@@ -191,7 +191,7 @@ fun render_from_lines(lines: List<Str>, filename: Str, line: Int, col: Int, mess
 
 impl Diagnostic [
     !!! Metoda-wygoda odpowiadajaca `Diagnostic.render(self, source)` w
-    !!! diagnostics.py - po prostu przekazuje wszystkie pola do wolnej
+    !!! wersja w Pythonie - po prostu przekazuje wszystkie pola do wolnej
     !!! funkcji `render`.
     fun render(self, source: Str) -> Str [
         end render(source, self.filename, self.line, self.col, self.message, self.code, self.severity, self.length)
@@ -200,10 +200,10 @@ impl Diagnostic [
 
 !!! Renderuje LISTE diagnostyk, kazda oddzielona pustym wierszem -
 !!! parytet z `render_many(source, filename, diagnostics)` w
-!!! diagnostics.py. Nadpisuje `filename` na KAZDEJ diagnostyce PRZED
+!!! wersja w Pythonie. Nadpisuje `filename` na KAZDEJ diagnostyce PRZED
 !!! renderowaniem (tak jak `d.filename = filename` w Pythonie) - dziala
 !!! na LOKALNEJ KOPII kazdego elementu (`diagnostics[i]` klonuje
-!!! non-Copy elementy, patrz codegen.py/`Index`), wiec NIE mutuje
+!!! non-Copy elementy, patrz wersja w Pythonie/`Index`), wiec NIE mutuje
 !!! oryginalnej listy przekazanej przez wywolujacego - to jest ZAMIERZONA
 !!! roznica wobec Pythona (ktory mutuje obiekty w miejscu, bo listy
 !!! Pythona przechowuja referencje) i nie ma znaczenia dla wyniku, bo
