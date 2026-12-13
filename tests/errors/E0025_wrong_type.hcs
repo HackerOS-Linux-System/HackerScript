@@ -1,0 +1,6 @@
+fun f() -> Int [
+    end "abc"
+]
+fun main() [
+    log(f())
+]
