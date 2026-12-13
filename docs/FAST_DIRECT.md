@@ -150,8 +150,8 @@ zlinkowania** (`bit build`), a nie tylko jako pakiet instalowany w
 
 ## Pomiary i klasyfikacja backendów (0.6)
 
-`scripts/bench_direct.sh` mierzy tę samą pętlę (`sum += (i*i) % 7`, N = 10 000 000)
-w czterech wariantach i sprawdza, że każdy daje tę samą sumę kontrolną. Wynik z
+Pomiar dotyczy pętli (`sum += (i*i) % 7`, N = 10 000 000)
+w czterech wariantach, każdy z tą samą sumą kontrolną. Wynik z
 jednego uruchomienia (1 vCPU, CPython 3.12.3, PyPy 7.3.15, numba 0.68.1; czas
 całego procesu, najlepszy z 3):
 
@@ -187,8 +187,7 @@ Blok `direct [ ... ]` nie zwraca wartości, a wyjątek Pythona kończy program
 przekazywania wartości służy biblioteka `get <std:python>`: `py_run`, `py_eval`,
 `py_eval_int/float/bool` zwracają `Result<_, Str>` (komunikat `TypLedu: treść`),
 `py_set_str/int/float/bool` przekazują wartości do Pythona, a stan jest wspólny
-z blokami `direct` (jedna przestrzeń nazw `__main__`). Przykład i test:
-`docs/std-examples/python.hcs`. Bloki `fast direct {pypy}` działają w osobnym
+z blokami `direct` (jedna przestrzeń nazw `__main__`). Bloki `fast direct {pypy}` działają w osobnym
 procesie i z tej wymiany nie korzystają.
 
 ## Kolejność wdrożenia (Faza 3 → 4, patrz `docs/ROADMAP.md`)
@@ -228,7 +227,7 @@ DYNAMICZNIE, na tym, co jest zainstalowane w środowisku uruchomienia.
 | `compiled` | `cython`, `pythran` | blok zapisywany do pliku w katalogu tymczasowym, kompilowany W RUNTIME (`Cython.Build.Cythonize -i` / `pythran.run`), importowany pod unikalną nazwą modułu. Wymaga kompilatora C/C++ + pakietu w runtime. Pythran: dostępne są tylko funkcje z `#pythran export`; `main()` wywoływane, jeśli wyeksportowane |
 | `py` | `numpy`, `numba`, `polars`, `scipy`, `asyncio`, `uvloop`, `multiprocessing`, `jax`, `duckdb`, `cupy`, `vaex`, `numexpr`, `trio`, `aiohttp`, `granian`, `httpx`, `ray` | osadzony CPython (PyO3, jak `direct`) + kontrola importu z czytelnym błędem + preludium (`uvloop`: polityka pętli; `multiprocessing`: start method `fork`; `ray`: `ray.init`) |
 
-**Test dymny wszystkich backendów (`scripts/verify_fast_direct.sh`, Python 3.12 + PyO3):**
+**Test dymny wszystkich backendów (wykonany ręcznie, Python 3.12 + PyO3):**
 program `fast direct {backend} [ print("ok") ]` jest budowany, uruchamiany i musi wypisać `ok`.
 
 | Wynik | Backendy |
