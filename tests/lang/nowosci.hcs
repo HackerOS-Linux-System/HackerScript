@@ -1,0 +1,69 @@
+trait Bump [
+    fun bump(&mut self)
+    fun twice(self) [
+        self.bump()
+        self.bump()
+    ]
+]
+
+struct Licznik [
+    n: Int
+]
+
+impl Bump for Licznik [
+    fun bump(self) [
+        self.n = self.n + 1
+    ]
+]
+
+struct Atrapa [
+    n: Int
+]
+
+impl Bump for Atrapa [
+    fun bump(&mut self) [
+        log("atrapa")
+    ]
+]
+
+struct Ile [
+    n: Int
+]
+
+impl Ile [
+    fun dodaj(mut self) [
+        self.n = self.n + 10
+    ]
+]
+
+fun w_nawiasach(s: Str) -> Str [
+    end "<" + s + ">"
+]
+
+struct Operacja [
+    f: Fn(Int) -> Int
+]
+
+fun razy2(x: Int) -> Int [
+    end x * 2
+]
+
+fun main() [
+    let x = 42
+    let p: Float = 3.14159
+    log(f"[{x:>5}][{x:05}][{p:.2}][{x + 1:x}]")
+    log("\u{105}\x41 \\u{41}")
+    log(f"\u{17c}={x}")
+    let c = Licznik(1)
+    c.bump()
+    c.twice()
+    log(c.n as Str)
+    let a = Atrapa(7)
+    a.twice()
+    let o = Operacja(razy2)
+    log(o.f(21) as Str)
+    let ile = Ile(0)
+    ile.dodaj()
+    log(f"{ile.n} {w_nawiasach("a}b{")} {{}}")
+    end
+]
