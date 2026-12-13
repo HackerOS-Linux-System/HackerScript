@@ -5,6 +5,8 @@ include <typecheck>
 include <ui_backend>
 include <diagnostics>
 include <formatter>
+include <semcheck>
+include <rsmap>
 include <transpiler>
 include <project>
 include <hlib>
@@ -18,7 +20,7 @@ get <std:fs> import <create_dir_ok>
 get <std:string> import <str_ends_with::str_join::str_replace>
 get <std:term> import <c_bold_green::c_bold_red::c_bold_cyan::c_bold_yellow::c_red::c_gray::print_progress_line>
 
-const VERSION: Str = "0.6"
+const VERSION: Str = "0.7"
 
 !!! DODANE w tej rundzie (patrz docs/ROADMAP.md) - `hackerc` byl do tej
 !!! pory calkowicie monochromatyczny (`log("hackerc: ...", ...)`).
@@ -57,6 +59,14 @@ fun parse_with_direct_checked(source: Str, src_path: Str) -> ParseResult [
     let sandbox_extraction = extract_sandbox_blocks(native_extraction.stripped_source)
     let hot_extraction = extract_hot_reload_markers(sandbox_extraction.stripped_source)
     end parse_checked(hot_extraction.stripped_source)
+]
+
+!!! Diagnostyki jednego pliku + analiza semantyczna. `W0002` (nieznana funkcja)
+!!! z `check_program` zastepuje dokladniejsze `E0021`, ktore zna caly projekt.
+fun full_check(program: Program, src_path: Str, source: Str) -> List<Diagnostic> [
+    let ps = collect_project_signatures(src_path.clone(), none(), none(), none(), VERSION.to_string(), dict())
+    let base = check_program(program.clone(), [], source.clone())
+    end with_semantic(base, semantic_check(program.clone(), ps.programs.clone(), source.clone(), ps.opaque))
 ]
 
 !!! Wypisuje diagnostyki (opcjonalnie przefiltrowane po `severity`) i
@@ -107,7 +117,7 @@ fun cmd_check(src_path: Str) -> Int [
                 end 1
             ]
             let program = parse_result.program
-            let diags = check_program(program, [], source.clone())
+            let diags = full_check(program, src_path.clone(), source.clone())
             let errors = print_diagnostics(source, src_path.clone(), diags.clone(), "")
             let warn_count = diags.len() - errors
             if diags.len() > 0 [
@@ -425,7 +435,7 @@ fun cmd_js(src_path: Str, out_path: Str, site: Bool) -> Int [
     if site_css.len() > 0 [
         elog(ui_warn_tag("hackerc:") + " bloki `style { ... }` dzialaja tylko w `use <mode:website>` - pominieto")
     ]
-    match transpile_js_native(Program(body, [], [], []), false, loader.native_blocks.clone(), loader.native_engines.clone()) [
+    match transpile_js_native(Program(body, [], [], [], []), false, loader.native_blocks.clone(), loader.native_engines.clone()) [
         Err(msgs) -> [
             elog(c_red("hackerc js:") + " " + src_path)
             elog(msgs)
@@ -591,7 +601,7 @@ fun site_build_one(src_path: Str, dir: Str, html_name: Str, js_name: Str, opts: 
         ]
         vi = vi + 1
     ]
-    match transpile_js_native(Program(body, [], [], []), true, loader.native_blocks.clone(), loader.native_engines.clone()) [
+    match transpile_js_native(Program(body, [], [], [], []), true, loader.native_blocks.clone(), loader.native_engines.clone()) [
         Err(msgs) -> [
             elog(c_red("hackerc js:") + " " + src_path)
             elog(msgs)
@@ -774,7 +784,7 @@ fun cmd_lint(src_path: Str) -> Int [
                 end 1
             ]
             let program = parse_result_lint.program
-            let diags = check_program(program, [], source.clone())
+            let diags = full_check(program, src_path.clone(), source.clone())
             let warnings: List<Diagnostic> = []
             let i = 0
             let n = diags.len()
@@ -917,7 +927,8 @@ fun cmd_build(src_path: Str, out_dir: Str, crate_name: Str, libs_root: Option<St
             ]
 
             print_progress_line("Kompilacja " + src_path, 3, BUILD_STEP_COUNT, "sprawdzanie typow", false)
-            let diags = check_program(program, extra_variants, source.clone())
+            let checked = parse_result_build.program
+            let diags = with_semantic(check_program(program, extra_variants, source.clone()), semantic_check(checked, ps.programs.clone(), source.clone(), ps.opaque))
             let errors = print_diagnostics(source, src_path.clone(), diags.clone(), "")
             if errors > 0 [
                 log(render_diagnostic_summary(errors, diags.len() - errors))
@@ -1126,7 +1137,7 @@ fun cmd_hlib(argv: List<Str>) -> Int [
             ]
             end ffi_build_hlib(src, out_hlib, lib_name, lib_version, sign_key_path, ffi_target, has_flag(rest, "--ffi-keep"), VERSION.to_string(), ffi_inst, ffi_api)
         ]
-        let result = hlib_build(src, "", out_hlib, lib_name, lib_version, sign_key_path)
+        let result = hlib_build(src, "", out_hlib, lib_name, lib_version, sign_key_path, VERSION.to_string())
         if result.ok [
             log(ui_ok_tag("hackerc hlib build:") + " " + result.message)
             end 0
@@ -1207,7 +1218,7 @@ fun join_str_list(items: List<Str>, sep: Str) -> Str [
 !!! Domyslny katalog wyjsciowy dla `hackerc build <src>` (bez `-o`) -
 !!! "target-hcs" jako SASIAD pliku zrodlowego, WEWNATRZ jego katalogu
 !!! nadrzednego - parytet z Python `src_path.parent / "target-hcs"`
-!!! (hackerc/hackerc/cli.py).
+!!! (Python).
 !!!
 !!! NAPRAWA BUGA: poprzednia wersja liczyla to jako `src + "/../target-
 !!! hcs"` (zwykla konkatenacja stringow) - dla `src = "cli.hcs"" dawalo
@@ -1335,12 +1346,13 @@ fun usage_sub(line: Str) [
 ]
 
 fun print_usage() [
-    log(ui_title("usage:") + " hackerc " + ui_muted("[-h] [--version]") + " {check,lint,build,fmt,lsp,hlib,emit-module} ...")
+    log(ui_title("usage:") + " hackerc " + ui_muted("[-h] [--version]") + " {check,lint,build,test,rsmap,fmt,lsp,hlib,emit-module} ...")
     log("")
     log(ui_title("Transpilator HackerScript -> Rust"))
     log("")
     log(ui_title("positional arguments:"))
-    log("  {check,lint,build,fmt,lsp,hlib,emit-module}")
+    log("  {check,lint,build,test,rsmap,fmt,lsp,hlib,emit-module}")
+    log("    test <plik.hcs> [-o katalog] [-- argumenty cargo] - buduje crate i uruchamia testy `@test`")
     usage_cmd("check", "typecheck bez generowania kodu")
     usage_cmd("lint", "tylko warningi (podzbior 'check')")
     usage_cmd("build", "pelny crate Rust (Cargo.toml + src/) [--version-map w1=p1;w2=p2 - patrz docs/MULTI_VERSION.md]")
@@ -1471,10 +1483,10 @@ fun site_opts_from_flags(argv: List<Str>) -> SiteOpts [
     end SiteOpts(has_flag(argv.clone(), "--minify"), has_flag(argv.clone(), "--dev"), has_flag(argv.clone(), "--watch"), base, has_base, assets, has_flag(argv.clone(), "--ssr"))
 ]
 
-!!! Punkt wejscia - parytet z `main(argv)` (cli.py), WLACZAJAC
+!!! Punkt wejscia - parytet z `main(argv)` (Python), WLACZAJAC
 !!! rzeczywisty odczyt argv przez `args()` (patrz "Roznica
 !!! architektoniczna" na gorze pliku - TERAZ juz zaimplementowana,
-!!! dzieki `args()`/`exit()` w codegen.py/codegen.hcs).
+!!! dzieki `args()`/`exit()` w wersji w Pythonie/codegen.hcs).
 fun main() [
     let argv = args()
 
@@ -1578,6 +1590,92 @@ fun main() [
             exit(cmd_site(all_positionals(argv, ["-o", "--output", "--base", "--assets"]), out_j, site_opts_from_flags(argv)))
         ]
         exit(cmd_js(src_j, out_j, false))
+    ]
+
+    !!! `hackerc test plik.hcs [-o katalog] [-- argumenty cargo]` - build + `cargo test`
+    if first == "test" [
+        let _rest_t = argv.remove(0)
+        let own: List<Str> = []
+        let cargo_args: List<Str> = []
+        let after_sep = false
+        let ti = 0
+        while ti < argv.len() [
+            let a: Str = argv[ti].clone()
+            if a == "--" and not after_sep [
+                after_sep = true
+            ] elif after_sep [
+                cargo_args.push(a)
+            ] else [
+                own.push(a)
+            ]
+            ti = ti + 1
+        ]
+        let src_t = first_positional(own, ["-o", "--output"])
+        if src_t == "" [
+            log("hackerc test: brak wymaganego argumentu 'source'")
+            exit(1)
+        ]
+        let out_t = default_build_out_dir(src_t.clone())
+        match find_flag_value(own, "-o", "--output") [
+            Some(v) -> [
+                out_t = v
+            ]
+            None -> [
+            ]
+        ]
+        let code = cmd_build(src_t, out_t.clone(), "hackerscript_app", none(), none(), none(), false, none(), dict())
+        if code != 0 [
+            exit(code)
+        ]
+        !! `cargo test` uruchamiany z przechwyceniem wyjscia, zeby przepisac bledy rustc na `.hcs`
+        let capture: List<Str> = ["test", "--manifest-path", out_t.clone() + "/Cargo.toml", "--color", "never"]
+        let cj = 0
+        while cj < cargo_args.len() [
+            capture.push(cargo_args[cj].clone())
+            cj = cj + 1
+        ]
+        match run_capture("cargo", capture) [
+            Ok(res) -> [
+                log(res.stdout.clone())
+                elog(rsmap_text(res.stderr.clone(), out_t.clone()))
+                exit(res.code)
+            ]
+            Err(e) -> [
+                elog(c_red("hackerc test:") + " nie udalo sie uruchomic cargo: " + e)
+                exit(1)
+            ]
+        ]
+        let full: List<Str> = ["test", "--manifest-path", out_t + "/Cargo.toml"]
+        let ci = 0
+        while ci < cargo_args.len() [
+            full.push(cargo_args[ci].clone())
+            ci = ci + 1
+        ]
+        exit(run_command_inherit("cargo", full))
+    ]
+
+    !!! `hackerc rsmap <log> [katalog_crate]` - dopisuje polozenia `.hcs` do bledow rustc z pliku logu
+    if first == "rsmap" [
+        let _rest_r = argv.remove(0)
+        let pos_r = all_positionals(argv, [])
+        if pos_r.len() == 0 [
+            log("hackerc rsmap: brak wymaganego argumentu 'log'")
+            exit(1)
+        ]
+        let dir_r = "."
+        if pos_r.len() > 1 [
+            dir_r = pos_r[1].clone()
+        ]
+        match read_file(pos_r[0].clone()) [
+            Ok(t) -> [
+                log(rsmap_text(t.clone(), dir_r))
+                exit(0)
+            ]
+            Err(e) -> [
+                elog(c_red("hackerc rsmap:") + " " + e)
+                exit(1)
+            ]
+        ]
     ]
 
     if first == "check" or first == "lint" or first == "build" or first == "fmt" [
