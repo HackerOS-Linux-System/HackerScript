@@ -1,0 +1,1453 @@
+include <ast_nodes>
+include <typeinfer>
+include <codegen_sandbox>
+include <typecheck>
+include <codegen>
+
+!!! -- Wykrywanie rekurencji/Box (parytet z `_sizing_edge`/`_build_recursion_info`) --
+
+!!! Jedna krawedz grafu rozmiaru: `owner`'s pole `field_key` wskazuje
+!!! (przez wartosc) na `target`, `kind` to "direct" albo "option".
+!!! `field_key` to nazwa pola dla structow, a `"WariantEnuma#idx"` dla
+!!! pol enumow (Str zamiast Pythonowej krotki `(nazwa, idx)` - ten
+!!! bootstrap nie ma typu krotki).
+struct Edge [
+    owner: Str,
+    field_key: Str,
+    target: Str,
+    kind: Str
+]
+
+!!! Parytet z `_sizing_edge()` - `t` jest PARAMETREM (bezpieczne
+!!! porownania `.name`, jak wyzej).
+fun sizing_edge_target(t: TypeRef) -> Str [
+    if not type_ref_has_generic(t) and not type_ref_has_generic2(t) [
+        end t.name
+    ]
+    if t.name == "Option" and type_ref_has_generic(t) [
+        end type_ref_generic_name(t)
+    ]
+    end ""
+]
+
+fun sizing_edge_kind(t: TypeRef) -> Str [
+    if not type_ref_has_generic(t) and not type_ref_has_generic2(t) [
+        end "direct"
+    ]
+    if t.name == "Option" and type_ref_has_generic(t) [
+        end "option"
+    ]
+    end ""
+]
+
+!!! Analizator grafu rekurencji - odpowiednik lokalnych zmiennych
+!!! `color`/`boxed_edges`/`adjacency` w `_build_recursion_info()`,
+!!! podniesiony do struct+`impl`, bo HackerScript nie ma domkniec
+!!! (closures) - `dfs` musi byc METODA (rekurencyjna przez `self`,
+!!! mutujaca `self.color`/`self.boxed_edges` - oba wzorce juz
+!!! sprawdzone w poprzednich krokach).
+struct RecursionAnalyzer [
+    adjacency: Dict<Str, List<Edge>>,
+    color: Dict<Str, Str>,
+    boxed_edges: Dict<Str, Bool>
+]
+
+impl RecursionAnalyzer [
+    fun color_of(self, node: Str) -> Str [
+        match self.color.fetch(node) [
+            Some(c) -> [
+                end c
+            ]
+            None -> [
+                end "white"
+            ]
+        ]
+    ]
+
+    !!! DFS z kolorowaniem (biale/szare/czarne) - parytet z zagniezdzonym
+    !!! `dfs()` w `_build_recursion_info()`. Krawedz do wezla SZAREGO
+    !!! (na biezacej sciezce DFS) zamyka cykl -> oznaczamy `(owner,
+    !!! field_key)` do zboxowania (klucz w `boxed_edges`:
+    !!! `owner + "::" + field_key`).
+    fun dfs(self, node: Str) [
+        self.color.insert(node.clone(), "gray")
+        match self.adjacency.fetch(node.clone()) [
+            Some(edges) -> [
+                let i = 0
+                let n = edges.len()
+                while i < n [
+                    let e = edges[i].clone()
+                    let tc = self.color_of(e.target.clone())
+                    if tc == "gray" [
+                        self.boxed_edges.insert(e.owner.clone() + "::" + e.field_key.clone(), true)
+                    ] elif tc == "white" [
+                        self.dfs(e.target.clone())
+                    ]
+                    i = i + 1
+                ]
+            ]
+            None -> [
+            ]
+        ]
+        self.color.insert(node, "black")
+    ]
+]
+
+!!! Wynik analizy rekurencji - parytet z `self.boxed_struct_fields`/
+!!! `self.boxed_variant_fields` (splaszczone do JEDNEGO Dict, patrz
+!!! "Ograniczenia" - Python uzywa Dict[str, Dict[str, str]], ten
+!!! bootstrap nie ma latwych zagniezdzonych Dict, wiec klucz laczy oba
+!!! poziomy: `"StructName::pole"` albo `"EnumName::Wariant#idx"`).
+struct RecursionInfo [
+    boxed_fields: Dict<Str, Str>
+]
+
+!!! Buduje pola struct pol JEDNEGO struct do listy krawedzi (parytet z
+!!! petla po `decl.fields` w `_build_recursion_info`).
+fun struct_field_edges(owner: Str, fields: List<Param>, known_structs: List<Str>, known_enums: List<Str>) -> List<Edge> [
+    let out: List<Edge> = []
+    let i = 0
+    let n = fields.len()
+    while i < n [
+        let f = fields[i]
+        match f.type_ref [
+            Some(ft) -> [
+                let target = sizing_edge_target(ft.clone())
+                if list_contains_str(known_structs, target.clone()) or list_contains_str(known_enums, target.clone()) [
+                    out.push(Edge(owner.clone(), f.name, target, sizing_edge_kind(ft)))
+                ]
+            ]
+            None -> [
+            ]
+        ]
+        i = i + 1
+    ]
+    end out
+]
+
+!!! Jak `struct_field_edges`, ale dla pol WARIANTOW jednego enuma
+!!! (kazde pole kazdego wariantu, `field_key` = `"Wariant#idx"`).
+fun enum_field_edges(owner: Str, variants: List<EnumVariant>, known_structs: List<Str>, known_enums: List<Str>) -> List<Edge> [
+    let out: List<Edge> = []
+    let i = 0
+    let n = variants.len()
+    while i < n [
+        let v = variants[i]
+        let j = 0
+        let fn_ = v.fields.len()
+        while j < fn_ [
+            let ft = v.fields[j]
+            let target = sizing_edge_target(ft.clone())
+            if list_contains_str(known_structs, target.clone()) or list_contains_str(known_enums, target.clone()) [
+                out.push(Edge(owner.clone(), v.name.clone() + "#" + (j as Str), target, sizing_edge_kind(ft)))
+            ]
+            j = j + 1
+        ]
+        i = i + 1
+    ]
+    end out
+]
+
+!!! Parytet z `struct_decl_fields`/`enum_decl_variants` gdyby istnialy
+!!! w typeinfer.hcs pod tymi nazwami dla EnumDecl - potrzebne tutaj, bo
+!!! typeinfer.hcs eksportuje tylko `struct_decl_fields` (uzywane tam
+!!! do wnioskowania `.pole`), nie akcesor dla wariantow enuma.
+fun enum_decl_variants(e: Stmt) -> List<EnumVariant> [
+    match e [
+        EnumDecl(name, variants, type_params) -> [
+            end variants.clone()
+        ]
+        _ -> [
+            end []
+        ]
+    ]
+]
+
+fun struct_decl_fields_local(s: Stmt) -> List<Param> [
+    match s [
+        StructDecl(name, fields, type_params) -> [
+            end fields.clone()
+        ]
+        _ -> [
+            end []
+        ]
+    ]
+]
+
+!!! Zwraca nazwy parametrow typu Str, na ktorych `.char_at`/`.slice`
+!!! jest wywolywane WIELOKROTNIE (>=2 razy) gdziekolwiek w ciele -
+!!! uzywane przez `gen_fun` do zdecydowania, ktore parametry oplaca sie
+!!! zmaterializowac raz jako `Vec<char>` na poczatku funkcji, zamiast
+!!! re-skanowac string od poczatku przy KAZDYM wywolaniu `.char_at(i)`
+!!! (`.chars().nth(i)` w Rust jest O(i) - w petli to O(n^2) razem).
+!!! `str_param_names` jako `List<Str>` (nie `Dict`) - ten bootstrap nie
+!!! ma iteracji po Dict (patrz "Ograniczenia" w typeinfer.hcs), a
+!!! potrzebujemy przejsc PO nazwach, nie tylko sprawdzac przynaleznosc.
+!!! Parytet z `_char_indexed_str_params` (Python). Bug wydajnosciowy
+!!! znaleziony przy uzyciu skompilowanego stage1 (samo-hostowanego
+!!! hackerc) do zbudowania duzych plikow w tej sesji.
+!!!
+!!! Wewnetrzne `walk_*_for_char_indexing` ZWRACAJA listy trafien
+!!! (`List<Str>`, jedna pozycja na wystapienie, duplikaty dozwolone)
+!!! zamiast MUTOWAC wspolny Dict przekazywany przez wiele poziomow
+!!! wywolan - auto-`&mut` w tym bootstrapie (patrz `compute_mut_params`)
+!!! wykrywa TYLKO BEZPOSREDNIE `.insert()`/`.push()` na parametrze W
+!!! TEJ SAMEJ funkcji, nie propaguje tranzytywnie przez wywolania innych
+!!! funkcji - Dict mutowany przez funkcje WYWOLYWANA nie kompilowalby
+!!! sie (E0596 "cannot borrow as mutable"). Zwracanie List<Str> i
+!!! zliczanie na samej gorze (w tej funkcji) unika tego calkowicie -
+!!! `counts` jest wtedy mutowany TYLKO lokalnie, w JEDNEJ funkcji.
+!!! Zwraca zadeklarowany typ `let X = f(...)` gdy `X` NIE MA jawnej
+!!! adnotacji typu, ale `f` jest ZNANA funkcja (w `sigs.functions`) -
+!!! wtedy typem `let`-a jest typ zwracany `f`. Uzywane WYLACZNIE przez
+!!! `char_indexed_str_params` do wykrycia lokalnych zmiennych Str typu
+!!! `let src = strip_multiline_comments(source)` (BEZ adnotacji) -
+!!! prostsze niz pelna inferencja typow (`infer_expr_type` + `TypeEnv`),
+!!! ale wystarczajace dla TEGO konkretnego, najczesciej wystepujacego
+!!! wzorca w calym bootstrapie. Bug znaleziony przy uzyciu
+!!! skompilowanego stage1 na duzych plikach - `lexer.hcs::tokenize`
+!!! (najgorszy przypadek) robi DOKLADNIE to na samym poczatku ciala.
+fun char_str_type_of_let_call(s: Stmt, sigs: Signatures) -> Option<TypeRef> [
+    let sc = s.clone()
+    match sc [
+        LetStmt(lname, ltype, lvalue, lconst) -> [
+            match ltype [
+                Some(t) -> [
+                    end some(t)
+                ]
+                None -> [
+                    match lvalue [
+                        Some(v) -> [
+                            match v [
+                                Call(callee, args) -> [
+                                    let fname = expr_as_ident_name(callee)
+                                    if fname != "" [
+                                        match sigs.functions.fetch(fname) [
+                                            Some(fn_stmt) -> [
+                                                match fn_stmt [
+                                                    FunDecl(n2, p2, ret2, b2, pub2, tp2, n2_async) -> [
+                                                        end ret2
+                                                    ]
+                                                    _ -> [
+                                                    ]
+                                                ]
+                                            ]
+                                            None -> [
+                                            ]
+                                        ]
+                                    ]
+                                ]
+                                _ -> [
+                                ]
+                            ]
+                        ]
+                        None -> [
+                        ]
+                    ]
+                ]
+            ]
+        ]
+        _ -> [
+        ]
+    ]
+    end none()
+]
+
+fun char_indexed_str_params(body: List<Stmt>, str_param_names: List<Str>, sigs: Signatures) -> Dict<Str, Bool> [
+    let str_names = str_param_names.clone()
+    let li = 0
+    let ln = body.len()
+    while li < ln [
+        match body[li].clone() [
+            LetStmt(lname2, ltype2, lvalue2, lconst2) -> [
+                match char_str_type_of_let_call(body[li].clone(), sigs) [
+                    Some(t2) -> [
+                        if t2.name == "Str" [
+                            str_names.push(lname2)
+                        ]
+                    ]
+                    None -> [
+                    ]
+                ]
+            ]
+            _ -> [
+            ]
+        ]
+        li = li + 1
+    ]
+    let hits = walk_stmts_for_char_indexing(body)
+    let counts: Dict<Str, Int> = dict()
+    let hi = 0
+    let hn = hits.len()
+    while hi < hn [
+        let name = hits[hi].clone()
+        match counts.fetch(name.clone()) [
+            Some(c) -> [
+                counts.insert(name, c + 1)
+            ]
+            None -> [
+                counts.insert(name, 1)
+            ]
+        ]
+        hi = hi + 1
+    ]
+    !! NAPRAWIONY BUG (ta runda, znaleziony realnym buildem - patrz
+    !! docs/ROADMAP.md) - `__hks_chars_X` to Vec<char> zbudowany RAZ,
+    !! na poczatku funkcji, z WARTOSCI X W TYM MOMENCIE. Jesli X jest
+    !! zmienna LOKALNA (nie parametrem) i zostaje PRZYPISANA PONOWNIE
+    !! (`AssignStmt`) gdziekolwiek w ciele funkcji, KAZDE kolejne
+    !! `.slice()`/`.char_at()` na X nadal czyta ze STAREGO cache -
+    !! dajac cichy zly wynik zamiast bledu kompilacji (zaobserwowane w
+    !! `bit (build)::vira_split_dir_libname`: `name =
+    !! name.slice(3, ...)` [usuniecie "lib"], potem `name =
+    !! name.slice(0, dot)` [obciecie do kropki] - DRUGIE `.slice()`
+    !! po cichu indeksowalo w ORYGINALNA, nieobcieta nazwe, dajac np.
+    !! "libhe" zamiast "hello" dla "libhello.a"). Naprawa: zmienne
+    !! bedace celem `AssignStmt` GDZIEKOLWIEK w ciele NIGDY nie trafiaja
+    !! do cachowanego zbioru - dostaja bezpieczna, zawsze-swieza sciezke
+    !! `.chars().skip().take().collect()` (patrz `gen_call`), kosztem
+    !! wydajnosci (ten sam kompromis co juz istnial dla parametrow NIE
+    !! w `char_cache_params` - `char_indexed_str_params` to zawsze
+    !! optymalizacja typu "bezpiecznie pomin, gdy niepewne", nie
+    !! wymog poprawnosci).
+    let assigned_hits = collect_assigned_names(body)
+    let assigned: Dict<Str, Bool> = dict()
+    let ai = 0
+    let an = assigned_hits.len()
+    while ai < an [
+        assigned.insert(assigned_hits[ai].clone(), true)
+        ai = ai + 1
+    ]
+    let out: Dict<Str, Bool> = dict()
+    let j = 0
+    let n = str_names.len()
+    while j < n [
+        let pname = str_names[j].clone()
+        if not assigned.contains(pname.clone()) [
+            match counts.fetch(pname.clone()) [
+                Some(c2) -> [
+                    if c2 >= 2 [
+                        out.insert(pname, true)
+                    ]
+                ]
+                None -> [
+                ]
+            ]
+        ]
+        j = j + 1
+    ]
+    end out
+]
+
+!!! Odpowiednik `walk_stmts_for_char_indexing` (ta sama rekurencyjna
+!!! struktura po wszystkich wariantach `Stmt`), ale zbiera nazwy
+!!! zmiennych bedacych CELEM `AssignStmt` (`x = ...`), a nie uzyciem
+!!! `.char_at`/`.slice` - patrz naprawa w `char_indexed_str_params`
+!!! wyzej.
+fun collect_assigned_names(body: List<Stmt>) -> List<Str> [
+    let out: List<Str> = []
+    let i = 0
+    let n = body.len()
+    while i < n [
+        out.extend(collect_assigned_names_stmt(body[i].clone()))
+        i = i + 1
+    ]
+    end out
+]
+
+fun collect_assigned_names_stmt(node: Stmt) -> List<Str> [
+    let out: List<Str> = []
+    let s = node.clone()
+    match s [
+        AssignStmt(target, op, value) -> [
+            let nm = expr_as_ident_name(target)
+            if nm != "" [
+                out.push(nm)
+            ]
+        ]
+        IfStmt(cond, body2, elifs, else_body) -> [
+            out.extend(collect_assigned_names(body2))
+            let i2 = 0
+            let n2 = elifs.len()
+            while i2 < n2 [
+                let arm = elifs[i2].clone()
+                out.extend(collect_assigned_names(arm.body))
+                i2 = i2 + 1
+            ]
+            match else_body [
+                Some(eb) -> [
+                    out.extend(collect_assigned_names(eb))
+                ]
+                None -> [
+                ]
+            ]
+        ]
+        WhileStmt(cond, body3) -> [
+            out.extend(collect_assigned_names(body3))
+        ]
+        ForStmt(var, iterable, body4) -> [
+            out.extend(collect_assigned_names(body4))
+        ]
+        ManualBlock(body5) -> [
+            out.extend(collect_assigned_names(body5))
+        ]
+        MatchStmt(subject, arms) -> [
+            let i3 = 0
+            let n3 = arms.len()
+            while i3 < n3 [
+                let arm2 = arms[i3].clone()
+                out.extend(collect_assigned_names(arm2.body))
+                i3 = i3 + 1
+            ]
+        ]
+        _ -> [
+        ]
+    ]
+    end out
+]
+
+!!! Zwraca nazwe identyfikatora, na ktorym wywolano `.char_at`/`.slice`
+!!! (np. `"source"` dla `source.char_at(i)`), albo `""` jesli `e` nie
+!!! jest takim wywolaniem - pomocnicze dla `walk_expr_for_char_indexing`.
+!!! Osobna funkcja (przyjmujaca zwykly, auto-zreferencjonowany `Expr`)
+!!! zamiast dopasowania WPROST na `callee`/`target` w miejscu uzycia -
+!!! `callee`/`target` sa `Box<Expr>` w wygenerowanym Ruscie (Expr jest
+!!! posrednio samo-rekurencyjny), a dopasowanie wzorca WPROST na
+!!! `Box<T>` nie kompiluje sie bez `.as_ref()`/funkcji posredniej - ten
+!!! sam problem rozwiazany identycznie w transpiler.hcs (`direct_call_index`).
+fun expr_as_char_slice_target_name(e: Expr) -> Str [
+    let c = e.clone()
+    match c [
+        Attr(target, name) -> [
+            if name == "char_at" or name == "slice" [
+                end expr_as_ident_name(target)
+            ]
+        ]
+        _ -> [
+        ]
+    ]
+    end ""
+]
+
+fun walk_expr_for_char_indexing(e: Expr) -> List<Str> [
+    let out: List<Str> = []
+    let c = e.clone()
+    match c [
+        Call(callee, args) -> [
+            let slice_target = expr_as_char_slice_target_name(callee)
+            if slice_target != "" [
+                out.push(slice_target)
+            ]
+            out.extend(walk_expr_for_char_indexing(callee))
+            let i = 0
+            let n = args.len()
+            while i < n [
+                out.extend(walk_expr_for_char_indexing(args[i].clone()))
+                i = i + 1
+            ]
+        ]
+        BinOp(op, left, right) -> [
+            out.extend(walk_expr_for_char_indexing(left))
+            out.extend(walk_expr_for_char_indexing(right))
+        ]
+        UnaryOp(op, operand) -> [
+            out.extend(walk_expr_for_char_indexing(operand))
+        ]
+        Attr(target, name) -> [
+            out.extend(walk_expr_for_char_indexing(target))
+        ]
+        Index(target, index) -> [
+            out.extend(walk_expr_for_char_indexing(target))
+            out.extend(walk_expr_for_char_indexing(index))
+        ]
+        TupleLit(titems) -> [
+            let ti = 0
+            while ti < titems.len() [
+                out.extend(walk_expr_for_char_indexing(titems[ti].clone()))
+                ti = ti + 1
+            ]
+        ]
+        TypeApp(tinner, targs) -> [
+            out.extend(walk_expr_for_char_indexing(tinner))
+        ]
+        Lambda(lparams, lret, lbody) -> [
+            let li = 0
+            while li < lbody.len() [
+                out.extend(walk_stmt_for_char_indexing(lbody[li].clone()))
+                li = li + 1
+            ]
+        ]
+        ListLit(items) -> [
+            let i = 0
+            let n = items.len()
+            while i < n [
+                out.extend(walk_expr_for_char_indexing(items[i].clone()))
+                i = i + 1
+            ]
+        ]
+        Cast(target, type_ref) -> [
+            out.extend(walk_expr_for_char_indexing(target))
+        ]
+        TryOp(target) -> [
+            out.extend(walk_expr_for_char_indexing(target))
+        ]
+        _ -> [
+        ]
+    ]
+    end out
+]
+
+fun walk_stmts_for_char_indexing(body: List<Stmt>) -> List<Str> [
+    let out: List<Str> = []
+    let i = 0
+    let n = body.len()
+    while i < n [
+        out.extend(walk_stmt_for_char_indexing(body[i].clone()))
+        i = i + 1
+    ]
+    end out
+]
+
+fun walk_stmt_for_char_indexing(node: Stmt) -> List<Str> [
+    let out: List<Str> = []
+    let s = node.clone()
+    match s [
+        AssignStmt(target, op, value) -> [
+            out.extend(walk_expr_for_char_indexing(target))
+            out.extend(walk_expr_for_char_indexing(value))
+        ]
+        ExprStmt(e) -> [
+            out.extend(walk_expr_for_char_indexing(e))
+        ]
+        LetStmt(name, type_ref, value, is_const) -> [
+            match value [
+                Some(v) -> [
+                    out.extend(walk_expr_for_char_indexing(v))
+                ]
+                None -> [
+                ]
+            ]
+        ]
+        ReturnStmt(value) -> [
+            match value [
+                Some(v) -> [
+                    out.extend(walk_expr_for_char_indexing(v))
+                ]
+                None -> [
+                ]
+            ]
+        ]
+        IfStmt(cond, body, elifs, else_body) -> [
+            out.extend(walk_expr_for_char_indexing(cond))
+            out.extend(walk_stmts_for_char_indexing(body))
+            let i = 0
+            let n = elifs.len()
+            while i < n [
+                let arm = elifs[i].clone()
+                out.extend(walk_expr_for_char_indexing(arm.cond))
+                out.extend(walk_stmts_for_char_indexing(arm.body))
+                i = i + 1
+            ]
+            match else_body [
+                Some(eb) -> [
+                    out.extend(walk_stmts_for_char_indexing(eb))
+                ]
+                None -> [
+                ]
+            ]
+        ]
+        WhileStmt(cond, body) -> [
+            out.extend(walk_expr_for_char_indexing(cond))
+            out.extend(walk_stmts_for_char_indexing(body))
+        ]
+        ForStmt(var, iterable, body) -> [
+            out.extend(walk_stmts_for_char_indexing(body))
+        ]
+        ManualBlock(body) -> [
+            out.extend(walk_stmts_for_char_indexing(body))
+        ]
+        MatchStmt(subject, arms) -> [
+            out.extend(walk_expr_for_char_indexing(subject))
+            let i = 0
+            let n = arms.len()
+            while i < n [
+                let arm = arms[i].clone()
+                out.extend(walk_stmts_for_char_indexing(arm.body))
+                i = i + 1
+            ]
+        ]
+        _ -> [
+        ]
+    ]
+    end out
+]
+
+!!! Buduje CALY graf (WSZYSTKIE structy + WSZYSTKIE enumy) i odpala DFS
+!!! z kazdego jeszcze-nieodwiedzonego wezla - parytet z glowna petla
+!!! `_build_recursion_info()`.
+fun build_recursion_info(sigs: Signatures) -> RecursionInfo [
+    let known_structs = sigs.struct_names.clone()
+    let known_enums = sigs.enum_names.clone()
+
+    let adjacency: Dict<Str, List<Edge>> = dict()
+
+    let i = 0
+    let sn = known_structs.len()
+    while i < sn [
+        let name = known_structs[i].clone()
+        match sigs.structs.fetch(name.clone()) [
+            Some(decl) -> [
+                let fields = struct_decl_fields_local(decl)
+                let edges = struct_field_edges(name.clone(), fields, known_structs.clone(), known_enums.clone())
+                if edges.len() > 0 [
+                    adjacency.insert(name, edges)
+                ]
+            ]
+            None -> [
+            ]
+        ]
+        i = i + 1
+    ]
+
+    let j = 0
+    let en = known_enums.len()
+    while j < en [
+        let ename = known_enums[j].clone()
+        match sigs.enums.fetch(ename.clone()) [
+            Some(decl) -> [
+                let variants = enum_decl_variants(decl)
+                let edges = enum_field_edges(ename.clone(), variants, known_structs.clone(), known_enums.clone())
+                if edges.len() > 0 [
+                    adjacency.insert(ename, edges)
+                ]
+            ]
+            None -> [
+            ]
+        ]
+        j = j + 1
+    ]
+
+    let analyzer = RecursionAnalyzer(adjacency, dict(), dict())
+
+    let k = 0
+    let all_nodes: List<Str> = []
+    let kk = 0
+    while kk < known_structs.len() [
+        all_nodes.push(known_structs[kk].clone())
+        kk = kk + 1
+    ]
+    let ll = 0
+    while ll < known_enums.len() [
+        all_nodes.push(known_enums[ll].clone())
+        ll = ll + 1
+    ]
+    while k < all_nodes.len() [
+        let node = all_nodes[k].clone()
+        if analyzer.color_of(node.clone()) == "white" [
+            analyzer.dfs(node)
+        ]
+        k = k + 1
+    ]
+
+    let boxed_fields: Dict<Str, Str> = dict()
+    let m = 0
+    let sn2 = known_structs.len()
+    while m < sn2 [
+        let sname = known_structs[m].clone()
+        match sigs.structs.fetch(sname.clone()) [
+            Some(decl) -> [
+                let fields2 = struct_decl_fields_local(decl)
+                let p = 0
+                let fn2 = fields2.len()
+                while p < fn2 [
+                    let f2 = fields2[p]
+                    match f2.type_ref [
+                        Some(ft2) -> [
+                            let edge_key = sname.clone() + "::" + f2.name.clone()
+                            if analyzer.boxed_edges.contains(edge_key.clone()) [
+                                boxed_fields.insert(edge_key, sizing_edge_kind(ft2))
+                            ]
+                        ]
+                        None -> [
+                        ]
+                    ]
+                    p = p + 1
+                ]
+            ]
+            None -> [
+            ]
+        ]
+        m = m + 1
+    ]
+
+    let q = 0
+    let en2 = known_enums.len()
+    while q < en2 [
+        let ename2 = known_enums[q].clone()
+        match sigs.enums.fetch(ename2.clone()) [
+            Some(decl2) -> [
+                let variants2 = enum_decl_variants(decl2)
+                let r = 0
+                let vn2 = variants2.len()
+                while r < vn2 [
+                    let v2 = variants2[r]
+                    let s2 = 0
+                    let vfn2 = v2.fields.len()
+                    while s2 < vfn2 [
+                        let ft3 = v2.fields[s2]
+                        let field_key2 = v2.name.clone() + "#" + (s2 as Str)
+                        let edge_key2 = ename2.clone() + "::" + field_key2
+                        if analyzer.boxed_edges.contains(edge_key2.clone()) [
+                            boxed_fields.insert(edge_key2, sizing_edge_kind(ft3))
+                        ]
+                        s2 = s2 + 1
+                    ]
+                    r = r + 1
+                ]
+            ]
+            None -> [
+            ]
+        ]
+        q = q + 1
+    ]
+
+    end RecursionInfo(boxed_fields)
+]
+
+!!! -- Auto-`&mut self`/auto-`&mut param` (parytet z `_mutated_names_in_body`/
+!!! `_compute_mut_params`/`_find_self_method_calls`/
+!!! `_compute_method_mut_params`) -------------------------------------
+
+!!! Metody tylko-do-odczytu, dla ktorych odbiorca moze byc POZYCZONY (bez
+!!! `.clone()` calego elementu listy) - ZMIANA 0.5 (wydajnosc).
+fun is_borrowing_method(name: Str) -> Bool [
+    end name == "len" or name == "is_empty" or name == "clone" or name == "contains" or name == "contains_key" or name == "slice" or name == "char_at" or name == "fetch"
+]
+
+!!! Parytet z `_MUTATING_METHODS`.
+fun is_mutating_method(name: Str) -> Bool [
+    end name == "push" or name == "pop" or name == "remove" or name == "insert" or name == "clear" or name == "sort" or name == "extend" or name == "truncate"
+]
+
+!!! Zbiera nazwy zmiennych/parametrow, ktorych POLA sa gdzies w ciele
+!!! przypisywane LUB mutowane metoda typu `.push`/`.pop` - parytet z
+!!! lokalnym `mutated: set[str]` w `_mutated_names_in_body()`. `order`
+!!! (List<Str>, bez duplikatow) istnieje TYLKO dlatego, ze ten bootstrap
+!!! nie ma iteracji po Dict - wywolujacy (`compute_mut_params`) musi
+!!! jakos "przejrzec" znalezione nazwy.
+struct MutTracker [
+    mutated: Dict<Str, Bool>,
+    order: List<Str>,
+    !! NAPRAWIONE 0.5: wpisy `"funkcja::indeks::zmienna"` dla wywolan wolnych
+    !! funkcji `f(x, ...)` (podstawa do propagacji `&mut` po grafie wywolan).
+    call_fns: List<Str>,
+    call_idx: List<Int>,
+    call_vars: List<Str>
+]
+
+!! Czy w lancuchu `a.b[i].c` wystepuje indeksowanie?
+fun expr_has_index(e: Expr) -> Bool [
+    let e2 = e.clone()
+    match e2 [
+        Index(target, index) -> [
+            end true
+        ]
+        Attr(target, name) -> [
+            end expr_has_index(target)
+        ]
+        _ -> [
+            end false
+        ]
+    ]
+]
+
+!! Nazwa zmiennej na dnie lancucha `a.b[i].c` (albo "" gdy to nie jest lancuch).
+fun base_ident_name(e: Expr) -> Str [
+    let e2 = e.clone()
+    match e2 [
+        IdentExpr(name) -> [
+            end name
+        ]
+        Attr(target, name) -> [
+            end base_ident_name(target)
+        ]
+        Index(target, index) -> [
+            end base_ident_name(target)
+        ]
+        _ -> [
+            end ""
+        ]
+    ]
+]
+
+impl MutTracker [
+    fun mark_mutated(self, name: Str) [
+        if not self.mutated.contains(name.clone()) [
+            self.order.push(name.clone())
+        ]
+        self.mutated.insert(name, true)
+    ]
+
+    !!! Parytet z `mark_base()` - obiera warstwy `Index` (`xs[i].pole =
+    !!! ...` mutuje `xs`, nie samo `i`), potem oznacza `Attr(Ident)`/
+    !!! `Ident` jako zmutowane. Rekurencja zamiast Pythonowej petli
+    !!! `while isinstance(base, A.Index): base = base.target` - ten sam
+    !!! efekt (dowolna glebokosc `[i][j][k]...`), ale HackerScript nie
+    !!! ma przypisywalnej zmiennej-akumulatora dla WZORCA (tylko dla
+    !!! wartosci).
+    fun mark_base(self, base: Expr) [
+        let b = base.clone()
+        match b [
+            Index(target, index) -> [
+                self.mark_base(target)
+            ]
+            Attr(target, name) -> [
+                let target_name = expr_as_ident_name(target)
+                if target_name != "" [
+                    self.mark_mutated(target_name)
+                ] else [
+                    !! NAPRAWIONE 0.5: `u.nodes[i].x = v` / `a.b.c = v` - baza
+                    !! (`u`) siedzi pod warstwami Attr/Index, nie bezposrednio.
+                    self.mark_base(target)
+                ]
+            ]
+            IdentExpr(name) -> [
+                self.mark_mutated(name)
+            ]
+            _ -> [
+            ]
+        ]
+    ]
+
+    !!! Sprawdza, czy `callee` (cel wywolania) to `Attr` o mutujacej
+    !!! nazwie metody (`.push`/itd.) - jesli tak, oznacza JEJ CEL jako
+    !!! zmutowany. Osobna metoda (nie zagniezdzony `match` w
+    !!! `walk_expr`) z tego samego powodu co `expr_as_ident_name` w
+    !!! typeinfer.hcs - `callee` jest polem Boxowanym (`Call(Expr,
+    !!! ...)`), wiec bezposrednie dopasowanie wymagaloby dereferencji,
+    !!! ktorej HackerScript nie ma - trzeba przejsc przez GRANICE
+    !!! WYWOLANIA (bezpieczna koercja `Box<Expr> -> &Expr`).
+    fun record_call(self, callee: Expr, args: List<Expr>) [
+        let c = callee.clone()
+        match c [
+            IdentExpr(fname) -> [
+                let k = 0
+                let kn = args.len()
+                while k < kn [
+                    let an = base_ident_name(args[k].clone())
+                    if an != "" [
+                        self.call_fns.push(fname.clone())
+                        self.call_idx.push(k)
+                        self.call_vars.push(an)
+                    ]
+                    k = k + 1
+                ]
+            ]
+            _ -> [
+            ]
+        ]
+    ]
+
+    fun handle_mutating_call(self, callee: Expr) [
+        let c = callee.clone()
+        match c [
+            Attr(target, name) -> [
+                if is_mutating_method(name) [
+                    self.mark_base(target)
+                ]
+            ]
+            _ -> [
+            ]
+        ]
+    ]
+
+    !!! Parytet z zagniezdzonym `walk_expr()` w `_mutated_names_in_body`
+    !!! - BEZ `Cast`/`TryOp` (w przeciwienstwie do `SelfCallTracker`
+    !!! nizej - tak samo jak w oryginale, gdzie te dwie funkcje maja
+    !!! LEKKO rozne pokrycie drzewa, nie jest to bledem/niedopatrzeniem
+    !!! z mojej strony, tylko wiernym odtworzeniem).
+    fun walk_expr(self, e: Expr) [
+        let e2 = e.clone()
+        match e2 [
+            Call(callee, args) -> [
+                self.handle_mutating_call(callee)
+                self.record_call(callee, args)
+                self.walk_expr(callee)
+                let i = 0
+                let n = args.len()
+                while i < n [
+                    self.walk_expr(args[i])
+                    i = i + 1
+                ]
+            ]
+            BinOp(op, left, right) -> [
+                self.walk_expr(left)
+                self.walk_expr(right)
+            ]
+            UnaryOp(op, operand) -> [
+                self.walk_expr(operand)
+            ]
+            Attr(target, name) -> [
+                self.walk_expr(target)
+            ]
+            Index(target, index) -> [
+                self.walk_expr(target)
+                self.walk_expr(index)
+            ]
+            TupleLit(titems) -> [
+                let tj = 0
+                while tj < titems.len() [
+                    self.walk_expr(titems[tj])
+                    tj = tj + 1
+                ]
+            ]
+            TypeApp(tinner, targs) -> [
+                self.walk_expr(tinner)
+            ]
+            Lambda(lparams, lret, lbody) -> [
+                self.walk_stmts(lbody)
+            ]
+            ListLit(items) -> [
+                let j = 0
+                let m = items.len()
+                while j < m [
+                    self.walk_expr(items[j])
+                    j = j + 1
+                ]
+            ]
+            _ -> [
+            ]
+        ]
+    ]
+
+    fun walk_stmts(self, stmts: List<Stmt>) [
+        let i = 0
+        let n = stmts.len()
+        while i < n [
+            self.walk_stmt(stmts[i])
+            i = i + 1
+        ]
+    ]
+
+    !!! Parytet z zagniezdzonym `walk(node)` w `_mutated_names_in_body`.
+    fun walk_stmt(self, s: Stmt) [
+        let s2 = s.clone()
+        match s2 [
+            AssignStmt(target, op, value) -> [
+                self.mark_base(target)
+                self.walk_expr(value)
+            ]
+            ExprStmt(expr) -> [
+                self.walk_expr(expr)
+            ]
+            LetStmt(name, type_ref, value, is_const) -> [
+                match value [
+                    Some(v) -> [
+                        self.walk_expr(v)
+                    ]
+                    None -> [
+                    ]
+                ]
+            ]
+            ReturnStmt(value) -> [
+                match value [
+                    Some(v) -> [
+                        self.walk_expr(v)
+                    ]
+                    None -> [
+                    ]
+                ]
+            ]
+            IfStmt(cond, body, elifs, else_body) -> [
+                self.walk_expr(cond)
+                self.walk_stmts(body)
+                let i = 0
+                let n = elifs.len()
+                while i < n [
+                    let arm = elifs[i].clone()
+                    self.walk_expr(arm.cond)
+                    self.walk_stmts(arm.body)
+                    i = i + 1
+                ]
+                match else_body [
+                    Some(eb) -> [
+                        self.walk_stmts(eb)
+                    ]
+                    None -> [
+                    ]
+                ]
+            ]
+            WhileStmt(cond, body) -> [
+                self.walk_expr(cond)
+                self.walk_stmts(body)
+            ]
+            ForStmt(var, iterable, body) -> [
+                self.walk_stmts(body)
+            ]
+            ManualBlock(body) -> [
+                self.walk_stmts(body)
+            ]
+            MatchStmt(subject, arms) -> [
+                self.walk_expr(subject)
+                let j = 0
+                let m = arms.len()
+                while j < m [
+                    let arm2 = arms[j].clone()
+                    self.walk_stmts(arm2.body)
+                    j = j + 1
+                ]
+            ]
+            _ -> [
+            ]
+        ]
+    ]
+]
+
+!!! Parytet z wolnej funkcji `_mutated_names_in_body()`.
+fun mutated_names_in_body(body: List<Stmt>) -> MutTracker [
+    let tracker = MutTracker(dict(), [], [], [], [])
+    tracker.walk_stmts(body)
+    end tracker
+]
+
+!!! Jak `MutTracker`, ale zbiera nazwy metod wywolanych jako
+!!! `self.metoda(...)` (parytet z `_find_self_method_calls()`) - UZYWA
+!!! `Cast`/`TryOp` w `walk_expr` (w przeciwienstwie do `MutTracker` -
+!!! patrz komentarz tam), bo Pythonowy oryginal tak ma.
+struct SelfCallTracker [
+    calls: Dict<Str, Bool>,
+    order: List<Str>
+]
+
+impl SelfCallTracker [
+    fun mark_call(self, name: Str) [
+        if not self.calls.contains(name.clone()) [
+            self.order.push(name.clone())
+        ]
+        self.calls.insert(name, true)
+    ]
+
+    !!! Jak `MutTracker::handle_mutating_call`, ale sprawdza czy CEL
+    !!! wywolania to `self` (nie czy NAZWA metody jest mutujaca).
+    fun handle_call(self, callee: Expr) [
+        let c = callee.clone()
+        match c [
+            Attr(target, name) -> [
+                let target_name = expr_as_ident_name(target)
+                if target_name == "self" [
+                    self.mark_call(name)
+                ]
+            ]
+            _ -> [
+            ]
+        ]
+    ]
+
+    fun walk_expr(self, e: Expr) [
+        let e2 = e.clone()
+        match e2 [
+            Call(callee, args) -> [
+                self.handle_call(callee)
+                self.walk_expr(callee)
+                let i = 0
+                let n = args.len()
+                while i < n [
+                    self.walk_expr(args[i])
+                    i = i + 1
+                ]
+            ]
+            BinOp(op, left, right) -> [
+                self.walk_expr(left)
+                self.walk_expr(right)
+            ]
+            UnaryOp(op, operand) -> [
+                self.walk_expr(operand)
+            ]
+            Attr(target, name) -> [
+                self.walk_expr(target)
+            ]
+            Index(target, index) -> [
+                self.walk_expr(target)
+                self.walk_expr(index)
+            ]
+            TupleLit(titems) -> [
+                let tj = 0
+                while tj < titems.len() [
+                    self.walk_expr(titems[tj])
+                    tj = tj + 1
+                ]
+            ]
+            TypeApp(tinner, targs) -> [
+                self.walk_expr(tinner)
+            ]
+            Lambda(lparams, lret, lbody) -> [
+                self.walk_stmts(lbody)
+            ]
+            ListLit(items) -> [
+                let j = 0
+                let m = items.len()
+                while j < m [
+                    self.walk_expr(items[j])
+                    j = j + 1
+                ]
+            ]
+            Cast(target, type_ref) -> [
+                self.walk_expr(target)
+            ]
+            TryOp(target) -> [
+                self.walk_expr(target)
+            ]
+            _ -> [
+            ]
+        ]
+    ]
+
+    fun walk_stmts(self, stmts: List<Stmt>) [
+        let i = 0
+        let n = stmts.len()
+        while i < n [
+            self.walk_stmt(stmts[i])
+            i = i + 1
+        ]
+    ]
+
+    !!! Rozni sie od `MutTracker::walk_stmt` w JEDNYM miejscu:
+    !!! `AssignStmt` woa `walk_expr(target)` (zwykly przeglad), NIE
+    !!! `mark_base(target)` - tu nie interesuje nas KTORA zmienna jest
+    !!! mutowana, tylko KTORE `self.metoda()` sa wywolane, wiec cel
+    !!! przypisania jest po prostu kolejnym wyrazeniem do przejrzenia.
+    fun walk_stmt(self, s: Stmt) [
+        let s2 = s.clone()
+        match s2 [
+            AssignStmt(target, op, value) -> [
+                self.walk_expr(target)
+                self.walk_expr(value)
+            ]
+            ExprStmt(expr) -> [
+                self.walk_expr(expr)
+            ]
+            LetStmt(name, type_ref, value, is_const) -> [
+                match value [
+                    Some(v) -> [
+                        self.walk_expr(v)
+                    ]
+                    None -> [
+                    ]
+                ]
+            ]
+            ReturnStmt(value) -> [
+                match value [
+                    Some(v) -> [
+                        self.walk_expr(v)
+                    ]
+                    None -> [
+                    ]
+                ]
+            ]
+            IfStmt(cond, body, elifs, else_body) -> [
+                self.walk_expr(cond)
+                self.walk_stmts(body)
+                let i = 0
+                let n = elifs.len()
+                while i < n [
+                    let arm = elifs[i].clone()
+                    self.walk_expr(arm.cond)
+                    self.walk_stmts(arm.body)
+                    i = i + 1
+                ]
+                match else_body [
+                    Some(eb) -> [
+                        self.walk_stmts(eb)
+                    ]
+                    None -> [
+                    ]
+                ]
+            ]
+            WhileStmt(cond, body) -> [
+                self.walk_expr(cond)
+                self.walk_stmts(body)
+            ]
+            ForStmt(var, iterable, body) -> [
+                self.walk_stmts(body)
+            ]
+            ManualBlock(body) -> [
+                self.walk_stmts(body)
+            ]
+            MatchStmt(subject, arms) -> [
+                self.walk_expr(subject)
+                let j = 0
+                let m = arms.len()
+                while j < m [
+                    let arm2 = arms[j].clone()
+                    self.walk_stmts(arm2.body)
+                    j = j + 1
+                ]
+            ]
+            _ -> [
+            ]
+        ]
+    ]
+]
+
+fun find_self_method_calls(body: List<Stmt>) -> SelfCallTracker [
+    let tracker = SelfCallTracker(dict(), [])
+    tracker.walk_stmts(body)
+    end tracker
+]
+
+!!! Parytet z `_compute_mut_params()` - dla KAZDEJ wolnej funkcji w
+!!! programie, ktore z jej parametrow sa mutowane. Splaszczone do
+!!! `Dict<Str, Bool>` z kluczem `"NazwaFunkcji::NazwaParametru"`
+!!! (Pythonowe `dict[str, set[str]]` - dwupoziomowa struktura - ten
+!!! bootstrap nie ma wygodnych zagniezdzonych Dict, patrz podobne
+!!! decyzje w `RecursionInfo`/`Signatures.methods` wczesniej).
+fun compute_mut_params(prog: Program) -> Dict<Str, Bool> [
+    let no_seed: Dict<Str, Bool> = dict()
+    end compute_mut_params_seeded(prog, no_seed)
+]
+
+!!! NAPRAWIONE 0.5: jak `compute_mut_params`, ale `seed` (znane juz klucze
+!!! `"funkcja::param"` z INNYCH plikow/modulow) bierze udzial w propagacji
+!!! `&mut` po grafie wywolan (wywolanie `ui_open(ui)` z innego modulu).
+fun compute_mut_params_seeded(prog: Program, seed: Dict<Str, Bool>) -> Dict<Str, Bool> [
+    let result: Dict<Str, Bool> = dict()
+    let all_callers: List<Str> = []
+    let all_callees: List<Str> = []
+    let all_idx: List<Int> = []
+    let all_vars: List<Str> = []
+    let pnames: Dict<Str, Str> = dict()
+    let i = 0
+    let n = prog.body.len()
+    while i < n [
+        let stmt = prog.body[i]
+        match stmt [
+            FunDecl(name, params, ret_type, body, is_pub, type_params, name_async) -> [
+                let tracker = mutated_names_in_body(body)
+                let j = 0
+                let on = tracker.order.len()
+                while j < on [
+                    let vname = tracker.order[j]
+                    result.insert(name.clone() + "::" + vname, true)
+                    j = j + 1
+                ]
+                !! NAPRAWIONE 0.5: zapamietaj wywolania i nazwy parametrow
+                !! (do propagacji `&mut` po grafie wywolan nizej).
+                let cj = 0
+                let cn = tracker.call_fns.len()
+                while cj < cn [
+                    all_callers.push(name.clone())
+                    all_callees.push(tracker.call_fns[cj].clone())
+                    all_idx.push(tracker.call_idx[cj])
+                    all_vars.push(tracker.call_vars[cj].clone())
+                    cj = cj + 1
+                ]
+                let pj = 0
+                let pn = params.len()
+                while pj < pn [
+                    pnames.insert(name.clone() + "::" + (pj as Str), params[pj].name.clone())
+                    pj = pj + 1
+                ]
+            ]
+            _ -> [
+            ]
+        ]
+        i = i + 1
+    ]
+    !! NAPRAWIONE 0.5: punkt staly - jesli funkcja przekazuje swoj parametr/
+    !! zmienna do parametru `&mut` innej funkcji, sama tez potrzebuje `&mut`
+    !! (wczesniej `top(u: &U)` wolalo `add(&mut u)` -> blad E0308/E0596).
+    let changed = true
+    let guard = 0
+    while changed and guard < 64 [
+        changed = false
+        guard = guard + 1
+        let q = 0
+        let qn = all_callees.len()
+        while q < qn [
+            let hit = false
+            let pkey = all_callees[q].clone() + "::" + (all_idx[q] as Str)
+            match pnames.fetch(pkey) [
+                Some(pname) -> [
+                    if result.contains(all_callees[q].clone() + "::" + pname) or seed.contains(all_callees[q].clone() + "::" + pname) [
+                        hit = true
+                    ]
+                ]
+                None -> [
+                ]
+            ]
+            !! funkcja z INNEGO modulu: seed trzyma tez klucze indeksowe `f::#k`
+            if seed.contains(all_callees[q].clone() + "::#" + (all_idx[q] as Str)) [
+                hit = true
+            ]
+            if hit [
+                let ckey = all_callers[q].clone() + "::" + all_vars[q].clone()
+                if not result.contains(ckey.clone()) [
+                    result.insert(ckey, true)
+                    changed = true
+                ]
+            ]
+            q = q + 1
+        ]
+    ]
+    end result
+]
+
+!!! Parytet z `_compute_method_mut_params()` - jak wyzej, ale dla metod
+!!! w `impl` (klucz `"Struct::metoda::zmienna"`) - Z PUNKTEM STALYM dla
+!!! posredniej mutacji (`self.metoda()` gdzie `metoda` sama potrzebuje
+!!! `&mut self` -> wywolujacy TEZ potrzebuje). `extra_method_mut_params`
+!!! to znane Z GORY wyniki z INNYCH plikow (cross-file `impl`, patrz
+!!! "Ograniczenia") - scalane na starcie, tak jak w Pythonie.
+fun compute_method_mut_params(prog: Program, extra_method_mut_params: Dict<Str, Bool>) -> Dict<Str, Bool> [
+    let result: Dict<Str, Bool> = extra_method_mut_params.clone()
+    let method_bodies: Dict<Str, List<Stmt>> = dict()
+    let method_struct_names: Dict<Str, Str> = dict()
+    let method_keys: List<Str> = []
+
+    let i = 0
+    let n = prog.body.len()
+    while i < n [
+        let stmt = prog.body[i]
+        match stmt [
+            ImplDecl(struct_name, methods, type_params) -> [
+                let j = 0
+                let mn = methods.len()
+                while j < mn [
+                    let m = methods[j].clone()
+                    match m [
+                        FunDecl(mname, mparams, mret, mbody, mis_pub, mtype_params, mname_async) -> [
+                            let key = struct_name.clone() + "::" + mname.clone()
+                            if has_mut_self_mark(mparams.clone()) [
+                                result.insert(key.clone() + "::self", true)
+                            ]
+                            let tracker = mutated_names_in_body(mbody.clone())
+                            let k = 0
+                            let on = tracker.order.len()
+                            while k < on [
+                                let vname = tracker.order[k]
+                                result.insert(key.clone() + "::" + vname, true)
+                                k = k + 1
+                            ]
+                            method_bodies.insert(key.clone(), mbody)
+                            method_struct_names.insert(key.clone(), struct_name.clone())
+                            method_keys.push(key)
+                        ]
+                        _ -> [
+                        ]
+                    ]
+                    j = j + 1
+                ]
+            ]
+            _ -> [
+            ]
+        ]
+        i = i + 1
+    ]
+
+    let changed = true
+    while changed [
+        changed = false
+        let p = 0
+        let kn = method_keys.len()
+        while p < kn [
+            let key2 = method_keys[p]
+            if not result.contains(key2.clone() + "::self") [
+                match method_struct_names.fetch(key2.clone()) [
+                    Some(struct_name2) -> [
+                        match method_bodies.fetch(key2.clone()) [
+                            Some(body2) -> [
+                                let self_calls = find_self_method_calls(body2)
+                                let c = 0
+                                let cn = self_calls.order.len()
+                                let found = false
+                                while c < cn and not found [
+                                    let called_name = self_calls.order[c]
+                                    let other_key = struct_name2.clone() + "::" + called_name
+                                    if result.contains(other_key + "::self") [
+                                        result.insert(key2.clone() + "::self", true)
+                                        changed = true
+                                        found = true
+                                    ]
+                                    c = c + 1
+                                ]
+                            ]
+                            None -> [
+                            ]
+                        ]
+                    ]
+                    None -> [
+                    ]
+                ]
+            ]
+            p = p + 1
+        ]
+        if unify_trait_mut_self(prog.clone(), result) [
+            changed = true
+        ]
+    ]
+
+    end result
+]
+
+fun has_mut_self_mark(params: List<Param>) -> Bool [
+    if params.len() == 0 or params[0].name != "self" [
+        end false
+    ]
+    match params[0].type_ref.clone() [
+        Some(t) -> [
+            end t.name == "&mut"
+        ]
+        None -> [
+            end false
+        ]
+    ]
+]
+
+!!! Rust wymaga tej samej sygnatury w `trait` i w kazdym `impl`: jesli choc jedna
+!!! implementacja (albo domyslne cialo) mutuje `self`, wszystkie dostaja `&mut self`.
+!!! Zwraca true, gdy cos dopisano (petla do punktu stalego).
+fun unify_trait_mut_self(prog: Program, result: Dict<Str, Bool>) -> Bool [
+    let keys: List<Str> = []
+    let groups: List<Str> = []
+    let i = 0
+    while i < prog.body.len() [
+        let stmt = prog.body[i].clone()
+        match stmt [
+            ImplDecl(struct_name, methods, type_params) -> [
+                let sname: Str = struct_name.clone()
+                let trait_name: Str = tp_trait_of(type_params.clone())
+                if sname.len() > 7 and sname.slice(0, 7) == "@trait:" [
+                    trait_name = sname.slice(7, sname.len())
+                ]
+                if trait_name != "" [
+                    let j = 0
+                    while j < methods.len() [
+                        let mname: Str = fun_decl_name(methods[j].clone())
+                        keys.push(sname.clone() + "::" + mname.clone() + "::self")
+                        groups.push("@trait:" + trait_name.clone() + "::" + mname + "::self")
+                        j = j + 1
+                    ]
+                ]
+            ]
+            _ -> [
+            ]
+        ]
+        i = i + 1
+    ]
+    let added = false
+    let k = 0
+    while k < keys.len() [
+        let key: Str = keys[k].clone()
+        let group: Str = groups[k].clone()
+        if result.contains(key.clone()) and not result.contains(group.clone()) [
+            result.insert(group.clone(), true)
+            added = true
+        ]
+        if result.contains(group) and not result.contains(key.clone()) [
+            result.insert(key, true)
+            added = true
+        ]
+        k = k + 1
+    ]
+    end added
+]
