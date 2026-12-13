@@ -1,1078 +1,555 @@
 include <lexer>
-include <ast_nodes>
-include <parser>
-include <typeinfer>
 include <transpiler>
 
-struct Formatter [
-    lines: List<Str>,
-    indent: Int,
-    direct_blocks: Dict<Str, Str>,
-    !! ROZBUDOWA (ta runda, patrz docs/FAST_DIRECT.md) - jak
-    !! `direct_blocks` wyzej, ale dla `fast direct {backend}(...)`.
-    fast_direct_blocks: Dict<Str, Str>,
-    fast_direct_backends: Dict<Str, Str>
+!!! `hackerc fmt` - formatter tokenowy.
+!!!
+!!! Zmienia WYLACZNIE biale znaki: wciecia, odstepy miedzy tokenami i nadmiarowe
+!!! puste linie. Nie przechodzi przez AST, wiec nawiasy, komentarze, `f"..."`,
+!!! `let (a, b)` i surowe bloki zostaja tak, jak je napisano. Na koniec porownuje
+!!! tokeny przed i po - przy jakiejkolwiek roznicy zwraca zrodlo bez zmian.
+
+!!! `kind`: "w" slowo/liczba, "s" napis, "c" komentarz, "v" surowy fragment
+!!! (native/direct/style/head/`$ $`/linia get|include|using|use), "p" znak.
+struct FmtPiece [
+    kind: Str,
+    text: Str,
+    gap: Str
 ]
 
-fun new_formatter(direct_blocks: Dict<Str, Str>, fast_direct_blocks: Dict<Str, Str>, fast_direct_backends: Dict<Str, Str>) -> Formatter [
-    end Formatter([], 0, direct_blocks, fast_direct_blocks, fast_direct_backends)
+fun fmt_word_char(c: Str) -> Bool [
+    end c == "_" or (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or (c >= "0" and c <= "9") or c > "~"
 ]
 
-fun repeat_str(s: Str, n: Int) -> Str [
-    let out = ""
-    let i = 0
-    while i < n [
-        out = out + s
-        i = i + 1
+!!! Dlugosc w ZNAKACH. `Str.len()` liczy bajty, a `char_at`/`slice` znaki, wiec
+!!! dla zrodel z polskimi literami nie wolno ich mieszac.
+fun fmt_len(source: Str) -> Int [
+    let k = 0
+    while source.char_at(k) != "" [
+        k = k + 1
     ]
-    end out
+    end k
 ]
 
-fun join_str_list(items: List<Str>, sep: Str) -> Str [
-    let out = ""
-    let i = 0
-    let n = items.len()
-    while i < n [
-        if i > 0 [
-            out = out + sep
+!!! Indeks ZA nawiasem domykajacym `[` stojacy na `from` (albo koniec zrodla).
+fun fmt_skip_brackets(source: Str, from: Int) -> Int [
+    let n = fmt_len(source)
+    let depth = 0
+    let k = from
+    while k < n [
+        let c = source.char_at(k)
+        if c == "[" [
+            depth = depth + 1
+        ] elif c == "]" [
+            depth = depth - 1
+            if depth == 0 [
+                end k + 1
+            ]
         ]
-        out = out + items[i]
-        i = i + 1
+        k = k + 1
     ]
-    end out
+    end n
 ]
 
-impl Formatter [
-    fun emit(self, text: Str) [
-        if text == "" [
-            self.lines.push("")
+!!! Indeks pierwszego znaku od `from`, ktory nie jest spacja/tabem (opcjonalnie
+!!! takze nowa linia).
+fun fmt_skip_ws(source: Str, from: Int, newlines: Bool) -> Int [
+    let n = fmt_len(source)
+    let k = from
+    while k < n [
+        let c = source.char_at(k)
+        if c == " " or c == "\t" or c == "\r" or (newlines and c == "\n") [
+            k = k + 1
         ] else [
-            self.lines.push(repeat_str("    ", self.indent) + text)
+            break
         ]
     ]
-
-    fun emit_blank(self) [
-        self.lines.push("")
-    ]
-
-    !!! Renderuje `TypeRef` WLACZAJAC argument generyczny -
-    !!! `type_.name` samo w sobie gubi `<Int>` w `List<Int>` (ten sam
-    !!! bug udokumentowany w formatter.py, naprawiony TAM i tu od
-    !!! razu w pierwszej wersji).
-    fun fmt_type(self, t: TypeRef) -> Str [
-        if t.name == "TupleEnd" [
-            end "()"
-        ]
-        if t.name == "Tuple" [
-            let tes = tuple_type_elems(t.clone())
-            let tparts: List<Str> = []
-            let tk = 0
-            while tk < tes.len() [
-                tparts.push(self.fmt_type(tes[tk].clone()))
-                tk = tk + 1
-            ]
-            if tparts.len() == 1 [
-                end "(" + tparts[0].clone() + ",)"
-            ]
-            end "(" + join_str_list(tparts, ", ") + ")"
-        ]
-        if t.name == "Fn" [
-            let fps: List<Str> = []
-            match t.generic.clone() [
-                Some(fg) -> [
-                    let fes = tuple_type_elems(fg)
-                    let fk = 0
-                    while fk < fes.len() [
-                        fps.push(self.fmt_type(fes[fk].clone()))
-                        fk = fk + 1
-                    ]
-                ]
-                None -> [
-                ]
-            ]
-            let fr = ""
-            match t.generic2.clone() [
-                Some(frt) -> [
-                    if frt.name != "TupleEnd" [
-                        fr = " -> " + self.fmt_type(frt)
-                    ]
-                ]
-                None -> [
-                ]
-            ]
-            end "Fn(" + join_str_list(fps, ", ") + ")" + fr
-        ]
-        match t.generic.clone() [
-            Some(g) -> [
-                match t.generic2.clone() [
-                    Some(g2) -> [
-                        end t.name.clone() + "<" + self.fmt_type(g) + ", " + self.fmt_type(g2) + ">"
-                    ]
-                    None -> [
-                        end t.name.clone() + "<" + self.fmt_type(g) + ">"
-                    ]
-                ]
-            ]
-            None -> [
-                end t.name.clone()
-            ]
-        ]
-    ]
-
-    fun format_program(self, prog: Program) -> Str [
-        let i = 0
-        let n = prog.body.len()
-        while i < n [
-            let stmt = prog.body[i].clone()
-            if i > 0 and self.stmt_is_fun_decl(stmt.clone()) [
-                self.emit_blank()
-            ]
-            self.fmt_stmt(stmt)
-            i = i + 1
-        ]
-        let text = join_str_list(self.lines.clone(), "\n")
-        end rstrip_newlines(text) + "\n"
-    ]
-
-    fun stmt_is_fun_decl(self, s: Stmt) -> Bool [
-        match s [
-            FunDecl(name, params, ret, body, is_pub, type_params, name_async) -> [
-                end true
-            ]
-            _ -> [
-                end false
-            ]
-        ]
-    ]
-
-    fun fmt_block_flat(self, stmts: List<Stmt>) [
-        let i = 0
-        while i < stmts.len() [
-            self.fmt_stmt(stmts[i].clone())
-            i = i + 1
-        ]
-    ]
-
-    fun fmt_block(self, stmts: List<Stmt>) [
-        self.indent = self.indent + 1
-        let i = 0
-        let n = stmts.len()
-        while i < n [
-            self.fmt_stmt(stmts[i].clone())
-            i = i + 1
-        ]
-        self.indent = self.indent - 1
-    ]
-
-    !!! Parametry `fun`/pola `struct` sformatowane jako `nazwa: Typ` (z
-    !!! wartoscia domyslna `= wyrazenie` dla parametrow, jesli jest) -
-    !!! wspolne dla `fmt_fun`/`RegionBlock` (sygnatury 0.3).
-    fun fmt_param(self, p: Param) -> Str [
-        let hint = ""
-        match p.type_ref.clone() [
-            Some(t) -> [
-                hint = ": " + self.fmt_type(t)
-            ]
-            None -> [
-            ]
-        ]
-        let default = ""
-        match p.default_expr.clone() [
-            Some(d) -> [
-                default = " = " + self.fmt_expr(d)
-            ]
-            None -> [
-            ]
-        ]
-        end p.name.clone() + hint + default
-    ]
-
-    fun fmt_type_params(self, type_params: List<Str>) -> Str [
-        let names = tp_names(type_params.clone())
-        if names.len() == 0 [
-            end ""
-        ]
-        let shown: List<Str> = []
-        let nk = 0
-        while nk < names.len() [
-            let b = tp_bound_of(type_params.clone(), names[nk].clone())
-            if b != "" [
-                shown.push(names[nk].clone() + ": " + b)
-            ] else [
-                shown.push(names[nk].clone())
-            ]
-            nk = nk + 1
-        ]
-        end "<" + join_str_list(shown, ", ") + ">"
-    ]
-
-    fun fmt_fun(self, name: Str, params: List<Param>, ret: Option<TypeRef>, body: List<Stmt>, is_pub: Bool, type_params: List<Str>, is_async: Bool) [
-        let param_strs: List<Str> = []
-        let i = 0
-        let n = params.len()
-        while i < n [
-            param_strs.push(self.fmt_param(params[i].clone()))
-            i = i + 1
-        ]
-        let ret_str = ""
-        match ret [
-            Some(rt) -> [
-                ret_str = " -> " + self.fmt_type(rt)
-            ]
-            None -> [
-            ]
-        ]
-        let prefix = ""
-        if is_pub [
-            prefix = "pub "
-        ]
-        if is_async [
-            prefix = prefix + "async "
-        ]
-        self.emit(prefix + "fun " + name + self.fmt_type_params(type_params) + "(" + join_str_list(param_strs, ", ") + ")" + ret_str + " [")
-        self.fmt_block(body)
-        self.emit("]")
-    ]
-
-    !!! Zwraca `Some(idx_text)` jesli `e` to `__direct__(N)` (wynik
-    !!! preprocessingu `extract_direct_blocks`) - parytet z
-    !!! `isinstance(e, A.Call) and e.callee.name == "__direct__"`.
-    !!! Uzywa `expr_as_ident_name` (typeinfer.hcs) zamiast dopasowania
-    !!! bezposrednio na `callee` - `callee` w `Call(callee, args)` jest
-    !!! `Box<Expr>` w wygenerowanym Ruscie (Expr jest posrednio
-    !!! samo-rekurencyjny), a dopasowanie wzorca WPROST na `Box<T>` bez
-    !!! `.as_ref()`/funkcji posredniej nie kompiluje sie - `expr_as_ident_name`
-    !!! (ktora przyjmuje zwykly, auto-zreferencjonowany `Expr`) juz
-    !!! rozwiazuje ten sam problem gdzie indziej w bootstrapie.
-    fun direct_call_index(self, e: Expr) -> Option<Str> [
-        match e [
-            Call(callee, args) -> [
-                if expr_as_ident_name(callee) == "__direct__" and args.len() > 0 [
-                    match args[0].clone() [
-                        NumberLit(v) -> [
-                            end some(v)
-                        ]
-                        _ -> [
-                        ]
-                    ]
-                ]
-            ]
-            _ -> [
-            ]
-        ]
-        end none()
-    ]
-
-    fun fmt_direct_block(self, idx_text: Str) [
-        let raw = ""
-        match self.direct_blocks.fetch(idx_text) [
-            Some(r) -> [
-                raw = r
-            ]
-            None -> [
-            ]
-        ]
-        self.emit("direct [")
-        self.indent = self.indent + 1
-        let raw_lines = split_lines_local(raw)
-        let i = 0
-        let n = raw_lines.len()
-        while i < n [
-            self.emit_raw_line(raw_lines[i].clone())
-            i = i + 1
-        ]
-        self.indent = self.indent - 1
-        self.emit("]")
-    ]
-
-    !!! Jak `direct_call_index` wyzej, ale dla `__fast_direct__(N)`.
-    fun fast_direct_call_index(self, e: Expr) -> Option<Str> [
-        match e [
-            Call(callee, args) -> [
-                if expr_as_ident_name(callee) == "__fast_direct__" and args.len() > 0 [
-                    match args[0].clone() [
-                        NumberLit(v) -> [
-                            end some(v)
-                        ]
-                        _ -> [
-                        ]
-                    ]
-                ]
-            ]
-            _ -> [
-            ]
-        ]
-        end none()
-    ]
-
-    !!! Jak `fmt_direct_block` wyzej, ale odtwarza `fast direct
-    !!! {backend} [ ... ]` (z prawdziwa nazwa backendu z
-    !!! `fast_direct_backends`).
-    fun fmt_fast_direct_block(self, idx_text: Str) [
-        let raw = ""
-        match self.fast_direct_blocks.fetch(idx_text) [
-            Some(r) -> [
-                raw = r
-            ]
-            None -> [
-            ]
-        ]
-        let backend = ""
-        match self.fast_direct_backends.fetch(idx_text) [
-            Some(b) -> [
-                backend = b
-            ]
-            None -> [
-            ]
-        ]
-        !! Skladane z WIECEJ niz jednego literalu ("fast direct "
-        !! OSOBNO od "{") CELOWO - gdyby surowy tekst TEGO PLIKU .hcs
-        !! mial gdzies obok siebie "direct" + biale znaki + "{" + ... +
-        !! "}" + biale znaki + "[", `extract_fast_direct_blocks`
-        !! (dziala na surowym tekscie, bez wiedzy o granicach stringow)
-        !! omylkowo rozpoznalby WLASNY KOD FORMATTERA jako kolejny
-        !! blok `fast direct {...}` przy PRZYSZLEJ samo-kompilacji
-        !! hackerc i by go uszkodzil - dokladnie ten sam mechanizm, co
-        !! zepsul wczesniejsza wersje komunikatu bledu w
-        !! `codegen.hcs::gen_fast_direct` (znalezione i naprawione w
-        !! tej samej rundzie realnym buildem, patrz docs/ROADMAP.md).
-        !! Cudzyslow zamykajacy pierwszy literal ("fast direct ")
-        !! ladujacy sie zaraz po "direct" przerywa dopasowanie.
-        self.emit("fast direct " + "{" + backend + "}" + " [")
-        self.indent = self.indent + 1
-        let raw_lines = split_lines_local(raw)
-        let i = 0
-        let n = raw_lines.len()
-        while i < n [
-            self.emit_raw_line(raw_lines[i].clone())
-            i = i + 1
-        ]
-        self.indent = self.indent - 1
-        self.emit("]")
-    ]
-
-    !!! Linia wewnatrz `direct [ ... ]` jest TRESCIA PYTHONA, nie
-    !!! HackerScript - wypisywana WPROST (z wciecia biezacego poziomu),
-    !!! nawet gdy jest pusta (parytet z `self.emit(line)` w petli po
-    !!! `raw.splitlines()` w formatter.py - w odroznieniu od zwyklego
-    !!! `emit`, ktory dla `text == ""` NIE dodaje wciecia).
-    fun emit_raw_line(self, line: Str) [
-        self.lines.push(repeat_str("    ", self.indent) + line)
-    ]
-
-    fun fmt_stmt(self, node: Stmt) [
-        let s = node.clone()
-        match s [
-            UsingStmt(version) -> [
-                self.emit("using <" + version + ">")
-            ]
-            UseStmt(use_key, use_val) -> [
-                let use_line = "use <" + use_key.clone()
-                match use_val.clone() [
-                    Some(uv) -> [
-                        use_line = use_line + ":" + uv
-                    ]
-                    None -> [
-                    ]
-                ]
-                self.emit(use_line + ">")
-            ]
-            GetImportStmt(source, name, version, details) -> [
-                let head = "get <" + source.clone() + ":" + name.clone()
-                if source == "auto" [
-                    !! `get <mold>` - zrodlo "auto" nie istnieje w tekscie programu
-                    head = "get <" + name.clone()
-                ]
-                match version.clone() [
-                    Some(v) -> [
-                        head = head + "::" + v
-                    ]
-                    None -> [
-                    ]
-                ]
-                head = head + ">"
-                if details.len() > 0 [
-                    head = head + " import <" + join_str_list(details, "::") + ">"
-                ]
-                self.emit(head)
-            ]
-            IncludeStmt(path) -> [
-                self.emit("include <" + path + ">")
-            ]
-            GcPragma(mode) -> [
-                self.emit("gc:use::" + mode)
-            ]
-            LetStmt(name, type_ref, value, is_const) -> [
-                let kw = "let"
-                if is_const [
-                    kw = "const"
-                ]
-                let hint = ""
-                match type_ref.clone() [
-                    Some(t) -> [
-                        hint = ": " + self.fmt_type(t)
-                    ]
-                    None -> [
-                    ]
-                ]
-                let value_str = ""
-                match value.clone() [
-                    Some(v) -> [
-                        value_str = " = " + self.fmt_expr(v)
-                    ]
-                    None -> [
-                    ]
-                ]
-                self.emit(kw + " " + name + hint + value_str)
-            ]
-            AssignStmt(target, op, value) -> [
-                self.emit(self.fmt_expr(target) + " " + op + " " + self.fmt_expr(value))
-            ]
-            FunDecl(name, params, ret, body, is_pub, type_params, name_async) -> [
-                self.fmt_fun(name, params, ret, body, is_pub, type_params, name_async)
-            ]
-            !! ZMIANA 0.3 - `RegionBlock` zastepuje `ExternFunDecl`:
-            !! `region [ ... ]` z jedna sygnatura na linie, kazda w
-            !! stylu `fun nazwa(params) -> Typ` (bez ciala) - parytet
-            !! wizualny z `fmt_fun` dla naglowka funkcji.
-            RegionBlock(sigs) -> [
-                self.emit("region [")
-                self.indent = self.indent + 1
-                let i = 0
-                let n = sigs.len()
-                while i < n [
-                    let sig = sigs[i].clone()
-                    let param_strs: List<Str> = []
-                    let j = 0
-                    let pn = sig.params.len()
-                    while j < pn [
-                        param_strs.push(self.fmt_param(sig.params[j].clone()))
-                        j = j + 1
-                    ]
-                    let ret_str = ""
-                    match sig.ret_type [
-                        Some(rt) -> [
-                            ret_str = " -> " + self.fmt_type(rt)
-                        ]
-                        None -> [
-                        ]
-                    ]
-                    self.emit("fun " + sig.name + "(" + join_str_list(param_strs, ", ") + ")" + ret_str)
-                    i = i + 1
-                ]
-                self.indent = self.indent - 1
-                self.emit("]")
-            ]
-            IfStmt(cond, body, elifs, else_body) -> [
-                self.emit("if " + self.fmt_expr(cond) + " [")
-                self.fmt_block(body)
-                let i = 0
-                let n = elifs.len()
-                while i < n [
-                    let arm = elifs[i].clone()
-                    self.emit("] elif " + self.fmt_expr(arm.cond) + " [")
-                    self.fmt_block(arm.body)
-                    i = i + 1
-                ]
-                match else_body [
-                    Some(eb) -> [
-                        self.emit("] else [")
-                        self.fmt_block(eb)
-                    ]
-                    None -> [
-                    ]
-                ]
-                self.emit("]")
-            ]
-            WhileStmt(cond, body) -> [
-                self.emit("while " + self.fmt_expr(cond) + " [")
-                self.fmt_block(body)
-                self.emit("]")
-            ]
-            ForStmt(var, iterable, body) -> [
-                self.emit("for " + var + " in " + self.fmt_expr(iterable) + " [")
-                self.fmt_block(body)
-                self.emit("]")
-            ]
-            ReturnStmt(value) -> [
-                match value [
-                    Some(v) -> [
-                        self.emit("end " + self.fmt_expr(v))
-                    ]
-                    None -> [
-                        self.emit("end")
-                    ]
-                ]
-            ]
-            BreakStmt -> [
-                self.emit("break")
-            ]
-            ContinueStmt -> [
-                self.emit("continue")
-            ]
-            ManualBlock(body) -> [
-                self.emit("manual [")
-                self.fmt_block(body)
-                self.emit("]")
-            ]
-            DirectBlock(raw_lines) -> [
-                !!! `parse_direct` (siec bezpieczenstwa w parser.hcs) -
-                !!! w tej architekturze `direct[...]` zawsze przechodzi
-                !!! przez `extract_direct_blocks` PRZED `parse`, wiec
-                !!! ta galaz w praktyce nie jest osiagana z
-                !!! `format_source` ponizej - zachowana dla parytetu
-                !!! wyczerpujacego dopasowania i na wypadek wywolania
-                !!! `fmt_stmt` bezposrednio na AST z innego zrodla.
-                self.emit("direct [")
-                self.indent = self.indent + 1
-                let i = 0
-                let n = raw_lines.len()
-                while i < n [
-                    self.emit_raw_line(raw_lines[i].clone())
-                    i = i + 1
-                ]
-                self.indent = self.indent - 1
-                self.emit("]")
-            ]
-            StructDecl(name, fields, type_params) -> [
-                self.emit("struct " + name + self.fmt_type_params(type_params) + " [")
-                self.indent = self.indent + 1
-                let i = 0
-                let n = fields.len()
-                while i < n [
-                    let f = fields[i].clone()
-                    let comma = ","
-                    if i == n - 1 [
-                        comma = ""
-                    ]
-                    let type_name = "Any"
-                    match f.type_ref.clone() [
-                        Some(ft) -> [
-                            type_name = self.fmt_type(ft)
-                        ]
-                        None -> [
-                        ]
-                    ]
-                    self.emit(f.name.clone() + ": " + type_name + comma)
-                    i = i + 1
-                ]
-                self.indent = self.indent - 1
-                self.emit("]")
-            ]
-            EnumDecl(name, variants, type_params) -> [
-                self.emit("enum " + name + self.fmt_type_params(type_params) + " [")
-                self.indent = self.indent + 1
-                let i = 0
-                let n = variants.len()
-                while i < n [
-                    let v = variants[i].clone()
-                    let comma = ","
-                    if i == n - 1 [
-                        comma = ""
-                    ]
-                    if v.fields.len() > 0 [
-                        let field_strs: List<Str> = []
-                        let j = 0
-                        let jn = v.fields.len()
-                        while j < jn [
-                            field_strs.push(self.fmt_type(v.fields[j].clone()))
-                            j = j + 1
-                        ]
-                        self.emit(v.name.clone() + "(" + join_str_list(field_strs, ", ") + ")" + comma)
-                    ] else [
-                        self.emit(v.name.clone() + comma)
-                    ]
-                    i = i + 1
-                ]
-                self.indent = self.indent - 1
-                self.emit("]")
-            ]
-            ImplDecl(struct_name, methods, type_params) -> [
-                let sn_s: Str = struct_name.clone()
-                let impl_head = "impl " + struct_name + self.fmt_type_params(type_params)
-                let impl_tr = tp_trait_of(type_params.clone())
-                if impl_tr != "" [
-                    impl_head = "impl " + impl_tr + " for " + struct_name + self.fmt_type_params(type_params)
-                ]
-                if sn_s.len() > 7 and sn_s.slice(0, 7) == "@trait:" [
-                    impl_head = "trait " + sn_s.slice(7, sn_s.len())
-                ]
-                self.emit(impl_head + " [")
-                self.indent = self.indent + 1
-                let i = 0
-                let n = methods.len()
-                while i < n [
-                    if i > 0 [
-                        self.emit_blank()
-                    ]
-                    self.fmt_stmt(methods[i].clone())
-                    i = i + 1
-                ]
-                self.indent = self.indent - 1
-                self.emit("]")
-            ]
-            MatchStmt(subject, arms) -> [
-                self.emit("match " + self.fmt_expr(subject) + " [")
-                self.indent = self.indent + 1
-                let i = 0
-                let n = arms.len()
-                while i < n [
-                    let arm = arms[i].clone()
-                    let head = arm.variant.clone()
-                    if arm.binds.len() > 0 [
-                        head = head + "(" + join_str_list(arm.binds, ", ") + ")"
-                    ]
-                    self.emit(head + " -> [")
-                    self.fmt_block(arm.body)
-                    self.emit("]")
-                    i = i + 1
-                ]
-                self.indent = self.indent - 1
-                self.emit("]")
-            ]
-            ExprStmt(e) -> [
-                self.fmt_expr_stmt(e)
-            ]
-        ]
-    ]
-
-    fun fmt_expr_stmt(self, e: Expr) [
-        let defer_body = defer_body_of(e.clone())
-        if defer_body.len() > 0 or is_defer_call(e.clone()) [
-            self.emit("defer [")
-            self.fmt_block(defer_body)
-            self.emit("]")
-            end
-        ]
-        match e.clone() [
-            StringLit(value, is_doc) -> [
-                if is_doc [
-                    self.emit("!!! " + value)
-                ] else [
-                    self.emit(self.fmt_expr(e))
-                ]
-            ]
-            _ -> [
-                match self.direct_call_index(e.clone()) [
-                    Some(idx_text) -> [
-                        self.fmt_direct_block(idx_text)
-                    ]
-                    None -> [
-                        match self.fast_direct_call_index(e.clone()) [
-                            Some(idx_text2) -> [
-                                self.fmt_fast_direct_block(idx_text2)
-                            ]
-                            None -> [
-                                self.emit(self.fmt_expr(e))
-                            ]
-                        ]
-                    ]
-                ]
-            ]
-        ]
-    ]
-
-    fun fmt_expr(self, node: Expr) -> Str [
-        let c = node.clone()
-        match c [
-            NumberLit(value) -> [
-                end value
-            ]
-            StringLit(value, is_doc) -> [
-                end fmt_string_lit(value)
-            ]
-            BoolLit(value) -> [
-                if value [
-                    end "true"
-                ]
-                end "false"
-            ]
-            NullLit -> [
-                end "null"
-            ]
-            IdentExpr(name) -> [
-                end name
-            ]
-            TupleLit(titems) -> [
-                let tstrs: List<Str> = []
-                let tk = 0
-                while tk < titems.len() [
-                    tstrs.push(self.fmt_expr(titems[tk].clone()))
-                    tk = tk + 1
-                ]
-                if tstrs.len() == 1 [
-                    end "(" + tstrs[0].clone() + ",)"
-                ]
-                end "(" + join_str_list(tstrs, ", ") + ")"
-            ]
-            TypeApp(tinner, targs) -> [
-                let tas: List<Str> = []
-                let tj = 0
-                while tj < targs.len() [
-                    tas.push(self.fmt_type(targs[tj].clone()))
-                    tj = tj + 1
-                ]
-                end self.fmt_expr(tinner) + "<" + join_str_list(tas, ", ") + ">"
-            ]
-            Lambda(lparams, lret, lbody) -> [
-                let lps: List<Str> = []
-                let lk = 0
-                while lk < lparams.len() [
-                    lps.push(self.fmt_param(lparams[lk].clone()))
-                    lk = lk + 1
-                ]
-                let lhead = "fn(" + join_str_list(lps, ", ") + ")"
-                match lret [
-                    Some(lr) -> [
-                        lhead = lhead + " -> " + self.fmt_type(lr)
-                    ]
-                    None -> [
-                    ]
-                ]
-                if lbody.len() == 1 [
-                    match lbody[0].clone() [
-                        ReturnStmt(rv) -> [
-                            match rv [
-                                Some(re) -> [
-                                    end lhead + " = " + self.fmt_expr(re)
-                                ]
-                                None -> [
-                                ]
-                            ]
-                        ]
-                        _ -> [
-                        ]
-                    ]
-                ]
-                let sub: Formatter = self.clone()
-                sub.lines = []
-                sub.indent = self.indent + 1
-                sub.fmt_block_flat(lbody)
-                let inner = join_str_list(sub.lines.clone(), "\n")
-                let saved_ind = self.indent
-                end lhead + " [\n" + inner + "\n" + repeat_str("    ", saved_ind) + "]"
-            ]
-            ListLit(items) -> [
-                let item_strs: List<Str> = []
-                let i = 0
-                let n = items.len()
-                while i < n [
-                    item_strs.push(self.fmt_expr(items[i].clone()))
-                    i = i + 1
-                ]
-                end "[" + join_str_list(item_strs, ", ") + "]"
-            ]
-            UnaryOp(op, operand) -> [
-                let operand_str: Str = self.fmt_expr(operand)
-                if op == "not" [
-                    end "not " + operand_str
-                ]
-                if op == "await" or op == "spawn" [
-                    end op + " " + operand_str
-                ]
-                end op + operand_str
-            ]
-            BinOp(op, left, right) -> [
-                end self.fmt_expr(left) + " " + op + " " + self.fmt_expr(right)
-            ]
-            Attr(target, name) -> [
-                end self.fmt_expr(target) + "." + name
-            ]
-            Index(target, index) -> [
-                end self.fmt_expr(target) + "[" + self.fmt_expr(index) + "]"
-            ]
-            Cast(target, type_ref) -> [
-                end self.fmt_expr(target) + " as " + self.fmt_type(type_ref)
-            ]
-            TryOp(target) -> [
-                end self.fmt_expr(target) + "?"
-            ]
-            Call(callee, args) -> [
-                let arg_strs: List<Str> = []
-                let i = 0
-                let n = args.len()
-                while i < n [
-                    arg_strs.push(self.fmt_expr(args[i].clone()))
-                    i = i + 1
-                ]
-                end self.fmt_expr(callee) + "(" + join_str_list(arg_strs, ", ") + ")"
-            ]
-        ]
-    ]
+    end k
 ]
 
-!!! Escapuje `\` i `"` (parytet z `.replace("\\", "\\\\").replace('"',
-!!! '\\"')` w formatter.py) - reczna petla, bo ten bootstrap nie ma
-!!! `Str.replace`.
-fun fmt_string_lit(value: Str) -> Str [
-    let out = "\""
-    let i = 0
-    let n = value.len()
-    while i < n [
-        let c = value.char_at(i)
-        if c == "\\" [
-            out = out + "\\\\"
-        ] elif c == "\"" [
-            out = out + "\\\""
-        ] elif c == "\n" [
-            !! 0.6 (naprawa): lekser dekoduje `\n \t \r \e \0` na prawdziwe znaki,
-            !! a formatter wypisywal je SUROWO - `hackerc fmt` zamienial `"a\nb"`
-            !! w literal z prawdziwym znakiem nowej linii (zmiana znaczenia/psucie
-            !! kodu). Teraz kodujemy je z powrotem (idempotentnie).
-            out = out + "\\n"
-        ] elif c == "\t" [
-            out = out + "\\t"
-        ] elif c == "\r" [
-            out = out + "\\r"
-        ] elif c == "\e" [
-            out = out + "\\e"
-        ] elif c == "\0" [
-            out = out + "\\0"
-        ] else [
-            out = out + c
-        ]
-        i = i + 1
+!!! Koniec surowego bloku zaczynajacego sie slowem `word` (konczacym sie na
+!!! `after`), albo -1 gdy to nie jest poczatek bloku.
+fun fmt_raw_block_end(source: Str, word: Str, after: Int) -> Int [
+    let n = fmt_len(source)
+    let j = fmt_skip_ws(source, after, false)
+    if j >= n [
+        end -1
     ]
-    end out + "\""
-]
-
-!!! Parytet z `.rstrip("\n")` - usuwa TYLKO koncowe `\n` (w odroznieniu
-!!! od `strip_newlines` w transpiler.hcs, ktory usuwa tez wiodace -
-!!! `format_program` w Pythonie robi `text.rstrip("\n") + "\n"`,
-!!! WYLACZNIE od konca).
-fun rstrip_newlines(s: Str) -> Str [
-    let n = s.len()
-    let end_i = n
-    while end_i > 0 and s.char_at(end_i - 1) == "\n" [
-        end_i = end_i - 1
-    ]
-    end s.slice(0, end_i)
-]
-
-!!! Formatuje zrodlo `.hcs` -> kanoniczny tekst - parytet z
-!!! `format_source(source, filename)`.
-!!! NAPRAWA (utrata danych) - `hackerc fmt` nie znal blokow `native {Silnik} [ ... ]`: parser dostawal surowy kod
-!!! (np. Rust/C++/JS) i `fmt` bez bledu zapisywal w miejscu plik z smieciami ("null", "Rust", "[println](...)").
-!!! Teraz bloki `native` sa przed parsowaniem zamieniane na `__native__(N)` (tak jak robi to `check`/`build`) i
-!!! przywracane DOSLOWNIE po formatowaniu - bez przetwarzania tresci, wiec rowniez idempotentnie.
-struct FmtNativeExtraction [
-    stripped: Str,
-    raws: List<Str>
-]
-
-fun fmt_is_blank_char(c: Str) -> Bool [
-    end c == " " or c == "\t"
-]
-
-fun fmt_extract_native(source: Str) -> FmtNativeExtraction [
-    let raws: List<Str> = []
-    let out = ""
-    let i = 0
-    let n = source.len()
-    while i < n [
-        let start = find_code_keyword(source, i, "native")
-        if start == -1 [
-            out = out + source.slice(i, n)
-            i = n
-        ] else [
-            out = out + source.slice(i, start)
-            let j = start + 6
-            while j < n and fmt_is_blank_char(source.char_at(j)) [
+    if word == "direct" [
+        if source.char_at(j) == "{" [
+            while j < n and source.char_at(j) != "}" [
                 j = j + 1
             ]
-            if j >= n or source.char_at(j) != "{" [
-                out = out + source.slice(start, j)
-                i = j
-            ] else [
-                let be = j + 1
-                while be < n and source.char_at(be) != "}" [
-                    be = be + 1
-                ]
-                if be >= n [
-                    out = out + source.slice(start, n)
-                    i = n
-                ] else [
-                    let k = be + 1
-                    while k < n and fmt_is_blank_char(source.char_at(k)) [
-                        k = k + 1
-                    ]
-                    !!! opcjonalny import `<sciezka>` (a po nim opcjonalny blok inline)
-                    if k < n and source.char_at(k) == "<" [
-                        let gt = k
-                        while gt < n and source.char_at(gt) != ">" [
-                            gt = gt + 1
-                        ]
-                        if gt < n [
-                            k = gt + 1
-                            let k3 = k
-                            while k3 < n and (fmt_is_blank_char(source.char_at(k3)) or source.char_at(k3) == "\n" or source.char_at(k3) == "\r") [
-                                k3 = k3 + 1
-                            ]
-                            if k3 < n and source.char_at(k3) == "[" [
-                                k = k3
-                            ]
-                        ]
-                    ]
-                    let end_at = k
-                    if k < n and source.char_at(k) == "[" [
-                        let depth = 0
-                        let kk = k
-                        let closed_at = -1
-                        while kk < n and closed_at == -1 [
-                            let c = source.char_at(kk)
-                            if c == "[" [
-                                depth = depth + 1
-                            ] elif c == "]" [
-                                depth = depth - 1
-                                if depth == 0 [
-                                    closed_at = kk
-                                ]
-                            ]
-                            kk = kk + 1
-                        ]
-                        if closed_at == -1 [
-                            end_at = n
-                        ] else [
-                            end_at = closed_at + 1
-                        ]
-                    ]
-                    out = out + "__native__(" + (raws.len() as Str) + ")"
-                    raws.push(source.slice(start, end_at))
-                    i = end_at
-                ]
-            ]
+            j = fmt_skip_ws(source, j + 1, true)
         ]
+        if j < n and source.char_at(j) == "[" [
+            end fmt_skip_brackets(source, j)
+        ]
+        end -1
     ]
-    end FmtNativeExtraction(out, raws)
+    if word == "native" and source.char_at(j) == "{" [
+        while j < n and source.char_at(j) != "}" [
+            j = j + 1
+        ]
+        let k = fmt_skip_ws(source, j + 1, false)
+        if k < n and source.char_at(k) == "<" [
+            while k < n and source.char_at(k) != ">" [
+                k = k + 1
+            ]
+            k = k + 1
+            let k2 = fmt_skip_ws(source, k, true)
+            if k2 < n and source.char_at(k2) == "[" [
+                end fmt_skip_brackets(source, k2)
+            ]
+            end k
+        ]
+        if k < n and source.char_at(k) == "[" [
+            end fmt_skip_brackets(source, k)
+        ]
+        end k
+    ]
+    end -1
 ]
 
-!!! To samo dla blokow sandbox `$ polecenie $` [`allow_unsandboxed`] - `fmt` zamienial `$ ls -la $` na `ls - la`.
-fun fmt_extract_sandbox(source: Str) -> FmtNativeExtraction [
-    let raws: List<Str> = []
+!!! Koniec linii `get`/`include`/`using`/`use` (bez komentarza na jej koncu).
+fun fmt_directive_end(source: Str, from: Int) -> Int [
+    let n = fmt_len(source)
+    let k = from
+    while k < n [
+        let c = source.char_at(k)
+        if c == "\n" [
+            break
+        ]
+        if c == "!" and k + 1 < n and source.char_at(k + 1) == "!" [
+            break
+        ]
+        k = k + 1
+    ]
+    while k > from and (source.char_at(k - 1) == " " or source.char_at(k - 1) == "\t" or source.char_at(k - 1) == "\r") [
+        k = k - 1
+    ]
+    end k
+]
+
+fun fmt_sandbox_end(source: Str, from: Int) -> Int [
+    let n = fmt_len(source)
+    let k = from + 1
+    while k < n and source.char_at(k) != "$" [
+        k = k + 1
+    ]
+    if k >= n [
+        end n
+    ]
+    let after = k + 1
+    let kk = fmt_skip_ws(source, after, false)
+    if kk + 17 <= n and source.slice(kk, kk + 17) == "allow_unsandboxed" [
+        end kk + 17
+    ]
+    end after
+]
+
+!!! Tnie zrodlo na linie fragmentow. Pusta lista = pusta linia.
+fun fmt_scan(source: Str) -> List<List<FmtPiece>> [
+    let lines: List<List<FmtPiece>> = []
+    let cur: List<FmtPiece> = []
+    let gap = ""
+    let i = 0
+    let n = fmt_len(source)
+    while i < n [
+        let c = source.char_at(i)
+        let d = ""
+        if i + 1 < n [
+            d = source.char_at(i + 1)
+        ]
+        let kind = ""
+        let stop = i + 1
+        if c == "\n" [
+            lines.push(cur.clone())
+            cur = []
+            gap = ""
+            i = i + 1
+            continue
+        ]
+        if c == " " or c == "\t" or c == "\r" [
+            if c != "\r" [
+                gap = gap + c
+            ]
+            i = i + 1
+            continue
+        ]
+        if c == "!" and d == "!" [
+            kind = "c"
+            while stop < n and source.char_at(stop) != "\n" [
+                stop = stop + 1
+            ]
+        ] elif c == "!" and d == ">" [
+            kind = "c"
+            stop = i + 2
+            while stop + 1 < n and not (source.char_at(stop) == "<" and source.char_at(stop + 1) == "!") [
+                stop = stop + 1
+            ]
+            stop = stop + 2
+            if stop > n [
+                stop = n
+            ]
+        ] elif c == "\"" or (c == "f" and d == "\"") [
+            kind = "s"
+            if c == "f" [
+                stop = i + 2
+            ]
+            let braces = 0
+            while stop < n and (braces > 0 or source.char_at(stop) != "\"") and source.char_at(stop) != "\n" [
+                let cs: Str = source.char_at(stop)
+                if c == "f" and braces > 0 and cs == "\"" [
+                    stop = fstring_skip_str(source.clone(), stop)
+                    continue
+                ]
+                if c == "f" and cs == "{" [
+                    if braces == 0 and stop + 1 < n and source.char_at(stop + 1) == "{" [
+                        stop = stop + 2
+                        continue
+                    ]
+                    braces = braces + 1
+                ] elif c == "f" and cs == "}" and braces > 0 [
+                    braces = braces - 1
+                ]
+                if source.char_at(stop) == "\\" [
+                    stop = stop + 2
+                ] else [
+                    stop = stop + 1
+                ]
+            ]
+            stop = stop + 1
+            if stop > n [
+                stop = n
+            ]
+        ] elif c == "$" [
+            kind = "v"
+            stop = fmt_sandbox_end(source, i)
+        ] elif fmt_word_char(c) [
+            kind = "w"
+            let numeric = c >= "0" and c <= "9"
+            while stop < n [
+                let e = source.char_at(stop)
+                if fmt_word_char(e) [
+                    stop = stop + 1
+                ] elif numeric and e == "." and stop + 1 < n and source.char_at(stop + 1) >= "0" and source.char_at(stop + 1) <= "9" [
+                    stop = stop + 2
+                ] else [
+                    break
+                ]
+            ]
+            let word = source.slice(i, stop)
+            if cur.len() == 0 and (word == "get" or word == "include" or word == "using" or word == "use" or word == "gc") [
+                kind = "v"
+                stop = fmt_directive_end(source, i)
+            ] elif word == "native" or word == "direct" [
+                let be = fmt_raw_block_end(source, word, stop)
+                if be > 0 [
+                    kind = "v"
+                    stop = be
+                ]
+            ] elif cur.len() == 0 and (word == "style" or word == "head") [
+                let open = block_open_kw(source, i, word)
+                if open > 0 [
+                    let close = style_block_close(source, open)
+                    if close > 0 [
+                        kind = "v"
+                        stop = close
+                    ]
+                ]
+            ]
+        ] else [
+            kind = "p"
+            let two = c + d
+            if is_multi_op(two) [
+                stop = i + 2
+            ]
+        ]
+        cur.push(FmtPiece(kind, source.slice(i, stop), gap.clone()))
+        gap = ""
+        i = stop
+    ]
+    if cur.len() > 0 [
+        lines.push(cur.clone())
+    ]
+    end lines
+]
+
+fun fmt_is_open(t: Str) -> Bool [
+    end t == "[" or t == "(" or t == "{"
+]
+
+fun fmt_is_close(t: Str) -> Bool [
+    end t == "]" or t == ")" or t == "}"
+]
+
+!!! Operatory zawsze dwuargumentowe (spacja z obu stron).
+fun fmt_is_binary_only(t: Str) -> Bool [
+    end t == "=" or t == "==" or t == "!=" or t == "<=" or t == ">=" or t == "+=" or t == "-=" or t == "*=" or t == "/=" or t == "->" or t == "&&" or t == "||"
+]
+
+fun fmt_is_arith(t: Str) -> Bool [
+    end t == "+" or t == "-" or t == "*" or t == "/" or t == "%"
+]
+
+!!! Slowa, po ktorych `-`/`*` jest jednoargumentowy, a `(` dostaje spacje.
+fun fmt_is_expr_keyword(t: Str) -> Bool [
+    end t == "if" or t == "elif" or t == "while" or t == "end" or t == "return" or t == "in" or t == "and" or t == "or" or t == "not" or t == "match" or t == "await" or t == "spawn"
+]
+
+fun fmt_starts_unary(prev: FmtPiece) -> Bool [
+    let t: Str = prev.text.clone()
+    if prev.kind == "w" [
+        end fmt_is_expr_keyword(t.clone())
+    ]
+    if prev.kind != "p" [
+        end false
+    ]
+    end fmt_is_open(t.clone()) or t == "," or t == "<" or t == ">" or fmt_is_binary_only(t.clone()) or fmt_is_arith(t.clone())
+]
+
+!!! Odstep przed `line[k]` (k > 0). `unary` = poprzedni znak byl jednoargumentowy.
+fun fmt_gap(line: List<FmtPiece>, k: Int, unary: Bool) -> Str [
+    let p = line[k - 1].clone()
+    let c = line[k].clone()
+    let keep = ""
+    if c.gap != "" [
+        keep = " "
+    ]
+    if c.kind == "c" [
+        if c.gap == "" [
+            end "  "
+        ]
+        end c.gap.clone()
+    ]
+    if unary [
+        end ""
+    ]
+    let ct: Str = c.text.clone()
+    let pt: Str = p.text.clone()
+    if c.kind == "p" and (ct == "," or ct == ")" or ct == "?" or ct == "::" or ct == "." or ct == ":") [
+        end ""
+    ]
+    if p.kind == "p" and (pt == "(" or pt == "::" or pt == ".") [
+        end ""
+    ]
+    if p.kind == "p" and (pt == "," or pt == ":") [
+        end " "
+    ]
+    if c.kind == "p" and fmt_is_binary_only(ct.clone()) [
+        end " "
+    ]
+    if p.kind == "p" and fmt_is_binary_only(pt.clone()) [
+        end " "
+    ]
+    if c.kind == "p" and fmt_is_arith(ct.clone()) [
+        if fmt_starts_unary(p.clone()) [
+            if p.kind == "w" [
+                end " "
+            ]
+            end keep
+        ]
+        end " "
+    ]
+    if p.kind == "p" and fmt_is_arith(pt.clone()) [
+        end " "
+    ]
+    if c.kind == "p" and ct == "(" [
+        if p.kind == "w" [
+            if fmt_is_expr_keyword(pt.clone()) [
+                end " "
+            ]
+            end ""
+        ]
+        end keep
+    ]
+    if c.kind == "p" and ct == "[" [
+        let last = k + 1 >= line.len()
+        if not last [
+            last = line[k + 1].kind == "c"
+        ]
+        if last and pt != "(" and pt != "[" [
+            end " "
+        ]
+        end keep
+    ]
+    if p.kind == "p" and pt == "]" and c.kind == "w" [
+        end " "
+    ]
+    if p.kind == "w" and c.kind == "w" [
+        end " "
+    ]
+    end keep
+]
+
+!!! Podmienia wciecie ostatniej linii surowego bloku (samotny `]`/`}`).
+fun fmt_fix_closing_indent(raw: Str, pad: Str) -> Str [
+    let n = fmt_len(raw)
+    if n < 2 [
+        end raw.clone()
+    ]
+    let j = n - 1
+    while j > 0 and (raw.char_at(j - 1) == " " or raw.char_at(j - 1) == "\t") [
+        j = j - 1
+    ]
+    if j == 0 or raw.char_at(j - 1) != "\n" [
+        end raw.clone()
+    ]
+    end raw.slice(0, j) + pad + raw.slice(n - 1, n)
+]
+
+fun fmt_pop(stack: List<Int>) -> List<Int> [
+    let out: List<Int> = []
+    let i = 0
+    while i + 1 < stack.len() [
+        out.push(stack[i])
+        i = i + 1
+    ]
+    end out
+]
+
+fun fmt_render(lines: List<List<FmtPiece>>) -> Str [
+    let out: List<Str> = []
+    !! wciecie linii, ktora otworzyla kazdy z otwartych nawiasow
+    let stack: List<Int> = []
+    let blank_pending = false
+    let after_open = true
+    let cont_next = false
+    let li = 0
+    while li < lines.len() [
+        let line: List<FmtPiece> = lines[li].clone()
+        li = li + 1
+        if line.len() == 0 [
+            blank_pending = true
+            continue
+        ]
+        let indent = 0
+        if stack.len() > 0 [
+            indent = stack[stack.len() - 1] + 1
+        ]
+        let k = 0
+        while k < line.len() [
+            let head = line[k].clone()
+            if head.kind != "p" or not fmt_is_close(head.text.clone()) [
+                break
+            ]
+            if stack.len() > 0 [
+                indent = stack[stack.len() - 1]
+                stack = fmt_pop(stack.clone())
+            ]
+            k = k + 1
+        ]
+        let starts_closed = k > 0
+        let lead = line[0].clone()
+        let first: Str = lead.text.clone()
+        let first_kind: Str = lead.kind.clone()
+        let continuation = cont_next or (first_kind != "c" and (first == "." or first == "and" or first == "or" or first == "&&" or first == "||" or first == "+"))
+        if continuation and not starts_closed [
+            indent = indent + 1
+        ]
+        let pad = ""
+        let pi = 0
+        while pi < indent [
+            pad = pad + "    "
+            pi = pi + 1
+        ]
+        let text = ""
+        let unary = false
+        let j = 0
+        let last_code = ""
+        while j < line.len() [
+            let piece = line[j].clone()
+            let pt: Str = piece.text.clone()
+            if j > 0 [
+                text = text + fmt_gap(line.clone(), j, unary)
+            ]
+            if piece.kind == "v" [
+                text = text + fmt_fix_closing_indent(pt.clone(), pad.clone())
+            ] else [
+                text = text + pt.clone()
+            ]
+            unary = false
+            if piece.kind == "p" and (pt == "-" or pt == "!") [
+                if j == 0 [
+                    unary = true
+                ] else [
+                    unary = fmt_starts_unary(line[j - 1].clone())
+                ]
+            ]
+            if piece.kind != "c" [
+                if piece.kind == "p" [
+                    last_code = pt.clone()
+                ] else [
+                    last_code = ""
+                ]
+            ]
+            if j >= k and piece.kind == "p" [
+                if fmt_is_open(pt.clone()) [
+                    stack.push(indent)
+                ] elif fmt_is_close(pt.clone()) [
+                    if stack.len() > 0 [
+                        stack = fmt_pop(stack.clone())
+                    ]
+                ]
+            ]
+            j = j + 1
+        ]
+        if blank_pending and not after_open and not starts_closed [
+            out.push("")
+        ]
+        blank_pending = false
+        after_open = fmt_is_open(last_code.clone())
+        if first_kind != "c" or line.len() > 1 [
+            cont_next = (fmt_is_binary_only(last_code.clone()) and last_code != "->") or fmt_is_arith(last_code.clone())
+        ]
+        out.push(pad + text)
+    ]
+    let result = ""
+    let oi = 0
+    while oi < out.len() [
+        result = result + out[oi] + "\n"
+        oi = oi + 1
+    ]
+    end result
+]
+
+!!! Wszystkie tokeny poza bialymi znakami - zabezpieczenie przed zmiana znaczenia.
+fun fmt_fingerprint(lines: List<List<FmtPiece>>) -> Str [
     let out = ""
     let i = 0
-    let n = source.len()
-    while i < n [
-        let dollar_at = sandbox_dollar_scan(source, i)
-        if dollar_at == -1 [
-            out = out + source.slice(i, n)
-            i = n
-        ] else [
-            out = out + source.slice(i, dollar_at)
-            let close_at = -1
-            let ck = dollar_at + 1
-            while ck < n and close_at == -1 [
-                if source.char_at(ck) == "$" [
-                    close_at = ck
-                ]
-                ck = ck + 1
+    while i < lines.len() [
+        let line: List<FmtPiece> = lines[i].clone()
+        let j = 0
+        while j < line.len() [
+            let piece = line[j].clone()
+            let body: Str = piece.text.clone()
+            if piece.kind == "v" [
+                body = fmt_fix_closing_indent(body.clone(), "")
+            ] elif piece.kind == "c" [
+                body = trim_str(body.clone())
             ]
-            if close_at == -1 [
-                out = out + source.slice(dollar_at, n)
-                i = n
-            ] else [
-                let after = close_at + 1
-                let kw = "allow_unsandboxed"
-                let kk = after
-                while kk < n and fmt_is_blank_char(source.char_at(kk)) [
-                    kk = kk + 1
-                ]
-                if kk + kw.len() <= n and source.slice(kk, kk + kw.len()) == kw [
-                    let tail_ok = kk + kw.len() == n
-                    if not tail_ok [
-                        tail_ok = not (is_ident_char_local(source.char_at(kk + kw.len())))
-                    ]
-                    if tail_ok [
-                        after = kk + kw.len()
-                    ]
-                ]
-                out = out + "__sandbox__(" + (raws.len() as Str) + ")"
-                raws.push(source.slice(dollar_at, after))
-                i = after
-            ]
+            out = out + piece.kind + ":" + body + "\n"
+            j = j + 1
         ]
+        i = i + 1
     ]
-    end FmtNativeExtraction(out, raws)
+    end out
 ]
 
+!!! Formatuje zrodlo `.hcs`. Przy niezgodnosci tokenow zwraca zrodlo bez zmian.
 fun format_source(source: Str, filename: Str) -> Str [
-    let nat = fmt_extract_native(source.clone())
-    let sb = fmt_extract_sandbox(nat.stripped.clone())
-    let text = format_source_core(sb.stripped.clone(), source.clone(), filename.clone())
-    let si = sb.raws.len()
-    while si > 0 [
-        si = si - 1
-        text = str_replace(text, "__sandbox__(" + (si as Str) + ")", sb.raws[si].clone())
-    ]
-    let ri = nat.raws.len()
-    while ri > 0 [
-        ri = ri - 1
-        text = str_replace(text, "__native__(" + (ri as Str) + ")", nat.raws[ri].clone())
+    let lines = fmt_scan(source.clone())
+    let text = fmt_render(lines.clone())
+    let before = fmt_fingerprint(lines.clone())
+    let after = fmt_fingerprint(fmt_scan(text.clone()))
+    if before != after [
+        elog("hackerc fmt: " + filename + ": formatowanie zmieniloby tokeny - plik zostaje bez zmian (zglos to jako blad)")
+        end source.clone()
     ]
     end text
 ]
 
-fun format_source_core(source: Str, original: Str, filename: Str) -> Str [
-    let fast_direct_extraction = extract_fast_direct_blocks(source)
-    let extraction = extract_direct_blocks(fast_direct_extraction.stripped_source)
-    let direct_dict = direct_blocks_to_dict(extraction.blocks)
-    let fast_direct_dict = direct_blocks_to_dict(fast_direct_extraction.blocks)
-    let fast_direct_backend_dict = direct_blocks_to_dict(fast_direct_extraction.backends)
-    let prog = parse(extraction.stripped_source)
-    let fmt = new_formatter(direct_dict, fast_direct_dict, fast_direct_backend_dict)
-    let text = fmt.format_program(prog)
-    !!! Bloki `style { ... }`, `style(.x) { ... }` i `head { ... }` (mode:website) nie sa
-    !!! czescia AST - lexer ich nie widzi - wiec bez tego `fmt` by je skasowal. Tresc
-    !!! zostaje nietknieta (razem z naglowkiem), bloki ida w oryginalnej kolejnosci na
-    !!! koniec pliku.
-    let site_blocks = collect_site_blocks_raw(original)
-    if site_blocks.len() > 0 [
-        if text == "\n" [
-            text = site_blocks + "\n"
-        ] else [
-            text = text + "\n" + site_blocks + "\n"
-        ]
-    ]
-    end text
-]
-
-!!! Demonstracyjne uzycie - formatuje maly, celowo "brudno"
-!!! sformatowany program (bez spacji wokol operatorow/przed `[`) i
-!!! sprawdza ze wynik jest kanoniczny.
 fun main() [
-    let src = "fun  add(a:Int,b:Int)->Int[\n  end a+b\n]\n"
-    let out = format_source(src, "<demo>")
-    log(out)
-]
-
-
-!!! (0.7) `defer [ ... ]` w AST to `__defer__(fn() [ ... ])`.
-fun is_defer_call(e: Expr) -> Bool [
-    match e [
-        Call(c, args) -> [
-            end expr_as_ident_name(c.clone()) == "__defer__" and args.len() == 1
-        ]
-        _ -> [
-            end false
-        ]
-    ]
-]
-
-fun defer_body_of(e: Expr) -> List<Stmt> [
-    match e [
-        Call(c, args) -> [
-            if expr_as_ident_name(c.clone()) == "__defer__" and args.len() == 1 [
-                match args[0].clone() [
-                    Lambda(dp, dr, dbody) -> [
-                        end dbody
-                    ]
-                    _ -> [
-                    ]
-                ]
-            ]
-        ]
-        _ -> [
-        ]
-    ]
-    end []
+    let src = "fun  add(a:Int,b:Int)->Int[\n  end (a+b)*2   !! komentarz\n]\n"
+    log(format_source(src, "<demo>"))
 ]
