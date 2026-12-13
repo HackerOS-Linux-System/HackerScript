@@ -42,7 +42,7 @@ fun is_alnum(c: Str) -> Bool [
 ]
 
 !!! Lista slow kluczowych jezyka - musi byc trzymana w zgodzie z
-!!! hackerc/hackerc/lexer.py::KEYWORDS. Bez Set-literalu w tej wersji
+!!! slowa kluczowe starego kompilatora (Python). Bez Set-literalu w tej wersji
 !!! uzywamy zwyklej petli po List<Str> (patrz "Ograniczenia" - O(n) na
 !!! kazde sprawdzenie, akceptowalne dla malych plikow zrodlowych .hcs).
 !!! ZMIANA 0.3: `extern` PRZESTAL byc slowem kluczowym - stary zapis
@@ -116,7 +116,7 @@ fun is_op_char(c: Str) -> Bool [
 
 !!! Znaki, po ktorych `!=` MOZE byc operatorem nierownosci (koniec
 !!! wyrazenia po lewej: litera/cyfra/`_`/`)`/`]`/cudzyslow) - parytet
-!!! z `_EXPR_END_CHARS` w lexer.py. Uzywane tylko przez
+!!! z `_EXPR_END_CHARS` w wersji w Pythonie. Uzywane tylko przez
 !!! `looks_like_operator_before`, ktore odrozniamy od `strip_multiline_comments`.
 fun is_expr_end_char(c: Str) -> Bool [
     end is_alnum(c) or c == ")" or c == "]" or c == "\"" or c == "'"
@@ -129,7 +129,7 @@ fun is_expr_end_char(c: Str) -> Bool [
 !!! `char_at`/`slice`, BEZ uzycia Rustowego `.trim()` (ktory zwraca
 !!! `&str`, nie `String` - podstawienie go pod `Str` skompilowaloby
 !!! sie do niezgodnosci typow w wygenerowanym Rust, niewykrywalnej
-!!! przez dzisiejszy Pythonowy `typecheck.py`, ktory nie sledzi tego
+!!! przez stary Pythonowy typecheck, ktory nie sledzi tego
 !!! konkretnego metod-callu - patrz "Ograniczenia").
 fun trim_str(s: Str) -> Str [
     let n = s.len()
@@ -161,7 +161,7 @@ fun trim_str(s: Str) -> Str [
 !!! `i + 1 < n and source.char_at(i) == "X" and source.char_at(i + 1) == "Y"`
 !!! (dwa BEZPOSREDNIE `.char_at()` na JUZ zcache'owanej zmiennej
 !!! WEWNATRZ tokenize/strip_multiline_comments, oba O(1)) - patrz
-!!! bootstrap/README.md za pelny opis. Bug znaleziony przy uzyciu
+!!! Bug znaleziony przy uzyciu
 !!! skompilowanego stage1 (samo-hostowanego hackerc) do zbudowania
 !!! DUZYCH plikow samego siebie w tej sesji.
 
@@ -173,12 +173,11 @@ fun trim_str(s: Str) -> Str [
 !!! funkcji przyjmujacej `source: Str` z ciasnej petli niweczylo
 !!! cache'owanie `.char_at`/`.slice` (dziala TYLKO w obrebie jednej
 !!! funkcji) - patrz duzy komentarz przy `two_char_at` i
-!!! bootstrap/README.md.
 
 !!! Usuwa komentarze `!> ... <!` (wieloliniowe), zamieniajac cala ich
 !!! tresc na TA SAMA liczbe znakow `\n` (zeby numery linii sie nie
 !!! przesunely dla reszty tokenizacji) - parytet ze `strip_comments`
-!!! w lexer.py. Stringi i komentarze `!!`/`!!!` (do konca linii) sa
+!!! w wersji w Pythonie. Stringi i komentarze `!!`/`!!!` (do konca linii) sa
 !!! kopiowane 1:1 BEZ interpretacji PRZED testem `!>` - bug znaleziony
 !!! w POPRZEDNICH sesjach (patrz docs/ROADMAP.md): `!>`/`<!` WEWNATRZ
 !!! stringa albo wewnatrz TRESCI takiego komentarza nie moze
@@ -581,7 +580,7 @@ fun scan_comments_and_styles(source: Str, mode: Int) -> Str [
 !!! `n` -> nowa linia. `""` (pusty Str) sygnalizuje "nierozpoznany
 !!! escape" - wywolujacy (`tokenize`) w tym przypadku zachowuje OBA
 !!! znaki doslownie (`\` + znak), tak jak `_STRING_ESCAPES.get(esc)`
-!!! zwracajace `None` w lexer.py.
+!!! zwracajace `None` w wersji w Pythonie.
 fun resolve_escape(c: Str) -> Str [
     if c == "n" [
         end "\n"
@@ -617,9 +616,68 @@ fun resolve_escape(c: Str) -> Str [
     end ""
 ]
 
+!!! `src[at]` to `"` - zwraca indeks za zamykajacym cudzyslowem.
+fun fstring_skip_str(src: Str, at: Int) -> Int [
+    let n = src.len()
+    let k = at + 1
+    while k < n and src.char_at(k) != "\"" and src.char_at(k) != "\n" [
+        if src.char_at(k) == "\\" [
+            k = k + 1
+        ]
+        k = k + 1
+    ]
+    if k < n and src.char_at(k) == "\"" [
+        end k + 1
+    ]
+    end k
+]
+
+fun is_hex_digit(c: Str) -> Bool [
+    end is_digit(c) or c == "a" or c == "b" or c == "c" or c == "d" or c == "e" or c == "f" or c == "A" or c == "B" or c == "C" or c == "D" or c == "E" or c == "F"
+]
+
+!!! `src[at..]` to `\u{HEX}` (1-6 cyfr) albo `\xHH` (00-7F)? Zwraca indeks za
+!!! sekwencja albo -1.
+fun unicode_escape_end(src: Str, at: Int) -> Int [
+    let n = src.len()
+    if at + 3 >= n [
+        end -1
+    ]
+    let kind: Str = src.char_at(at + 1)
+    if kind == "x" [
+        let hi: Str = src.char_at(at + 2)
+        if is_hex_digit(src.char_at(at + 3)) and is_digit(hi.clone()) and hi != "8" and hi != "9" [
+            end at + 4
+        ]
+        end -1
+    ]
+    if kind != "u" or src.char_at(at + 2) != "{" [
+        end -1
+    ]
+    let k = at + 3
+    while k < n and is_hex_digit(src.char_at(k)) [
+        k = k + 1
+    ]
+    if k == at + 3 or k > at + 9 or k >= n or src.char_at(k) != "}" [
+        end -1
+    ]
+    end k + 1
+]
+
+!!! Wartosc tokenu: NUL + `u{HEX}` - backendy (`rust_string_literal`, `js_escape`)
+!!! zamieniaja to z powrotem na escape `\u{HEX}` w kodzie wynikowym.
+fun unicode_escape_mark(src: Str, at: Int, code_end: Int) -> Str [
+    if src.char_at(at + 1) == "x" [
+        !! NUL i `u{` osobno: zlaczone bylyby same znacznikiem i `rust_string_literal`
+        !! zamienilby je w escape przy samokompilacji
+        end "\0" + "u{" + src.slice(at + 2, code_end) + "}"
+    ]
+    end "\0" + src.slice(at + 1, code_end)
+]
+
 !!! Tokenizuje zrodlo HackerScript. Zwraca liste tokenow zakonczona
 !!! zawsze tokenem Eof. Woa `strip_multiline_comments` jako pierwszy
-!!! krok (parytet z `tokenize(source)` w lexer.py, ktore rowniez
+!!! krok (parytet z `tokenize(source)` w wersji w Pythonie, ktore rowniez
 !!! zaczyna od `strip_comments(source)`).
 fun tokenize(source: Str) -> List<Token> [
     let src = strip_multiline_comments(source)
@@ -668,16 +726,40 @@ fun tokenize(source: Str) -> List<Token> [
             !!! tokenu, rozwijany w parserze (`parse_interpolated`).
             let j = i + 2
             let buf = ""
-            while j < n and src.char_at(j) != "\"" and src.char_at(j) != "\n" [
+            let depth = 0
+            while j < n and (depth > 0 or src.char_at(j) != "\"") and src.char_at(j) != "\n" [
+                let cj: Str = src.char_at(j)
+                if depth > 0 and cj == "\"" [
+                    !! napis wewnatrz `{...}` - przepisywany doslownie (parsuje go parser)
+                    let close = fstring_skip_str(src.clone(), j)
+                    buf = buf + src.slice(j, close)
+                    j = close
+                    continue
+                ]
+                if cj == "{" [
+                    if depth == 0 and j + 1 < n and src.char_at(j + 1) == "{" [
+                        buf = buf + "{{"
+                        j = j + 2
+                        continue
+                    ]
+                    depth = depth + 1
+                ] elif cj == "}" and depth > 0 [
+                    depth = depth - 1
+                ]
                 if src.char_at(j) == "\\" and j + 1 < n [
                     let esc = src.char_at(j + 1)
                     let resolved = resolve_escape(esc)
-                    if resolved == "" [
+                    let code_end = unicode_escape_end(src.clone(), j)
+                    if code_end > 0 [
+                        buf = buf + unicode_escape_mark(src.clone(), j, code_end)
+                        j = code_end
+                    ] elif resolved == "" [
                         buf = buf + "\\" + esc
+                        j = j + 2
                     ] else [
                         buf = buf + resolved
+                        j = j + 2
                     ]
-                    j = j + 2
                 ] else [
                     buf = buf + src.char_at(j)
                     j = j + 1
@@ -696,12 +778,17 @@ fun tokenize(source: Str) -> List<Token> [
                 if src.char_at(j) == "\\" and j + 1 < n [
                     let esc = src.char_at(j + 1)
                     let resolved = resolve_escape(esc)
-                    if resolved == "" [
+                    let code_end = unicode_escape_end(src.clone(), j)
+                    if code_end > 0 [
+                        buf = buf + unicode_escape_mark(src.clone(), j, code_end)
+                        j = code_end
+                    ] elif resolved == "" [
                         buf = buf + "\\" + esc
+                        j = j + 2
                     ] else [
                         buf = buf + resolved
+                        j = j + 2
                     ]
-                    j = j + 2
                 ] else [
                     buf = buf + src.char_at(j)
                     j = j + 1
@@ -776,7 +863,7 @@ fun tokenize(source: Str) -> List<Token> [
             ]
         ] else [
             !! Nieznany znak - w tej wersji po prostu pomijamy (docelowo:
-            !! `LexError` jak w lexer.py - patrz "Ograniczenia": jezyk
+            !! `LexError` jak w wersji w Pythonie - patrz "Ograniczenia": jezyk
             !! samo-hostowanego bootstrapu nie ma jeszcze wyjatkow/`panic`
             !! z komunikatem, tylko `log`+`end`, wiec prawdziwe
             !! zglaszanie bledow zostaje na etap `diagnostics.hcs`).
