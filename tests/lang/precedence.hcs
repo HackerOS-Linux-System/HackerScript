@@ -1,0 +1,7 @@
+fun main() [
+    let a = (1 + 2) * 3
+    let b = 10 - (4 - 1)  !! komentarz na koncu linii
+    let (c, d) = (a, b)
+    log(f"a={c} b={d}")
+    log("zazolc: ąęść")
+]
