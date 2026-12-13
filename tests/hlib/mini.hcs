@@ -1,0 +1,7 @@
+pub fun dodaj(a: Int, b: Int) -> Int [
+    end a + b
+]
+
+fun main() [
+    log(dodaj(2, 3).to_string())
+]
