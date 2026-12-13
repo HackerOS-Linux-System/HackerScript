@@ -12,7 +12,7 @@ niewielkiego fragmentu kodu, ktory nigdy nie bedzie wymagal wydajnosci.
 
 [cols="1,3"]
 |===
-| Status | *Bootstrap osiagniety + FFI 0.3 + workspace 0.4 + 0.5 + 0.6 (`use <os:...>`, cache budowania, ~6x szybsza transpilacja; 0.5: escape'y `\xHH`/`\u{...}`, JSON `\uXXXX`; 0.6: `Dict.items()`, `log()` dla struct/enum, LSP `rename`/`references`/`documentSymbol`, `toml_stringify`, nowe testy)* - `hackerc`
+| Status | *Bootstrap osiagniety + FFI 0.3 + workspace 0.4 + 0.5 + 0.6 + 0.7 (`use <os:...>`, cache budowania, ~6x szybsza transpilacja; 0.5: escape'y `\xHH`/`\u{...}`, JSON `\uXXXX`; 0.6: `Dict.items()`, `log()` dla struct/enum, LSP `rename`/`references`/`documentSymbol`, `toml_stringify`, nowe testy)* - `hackerc`
 (transpilator) jest dzis w calosci
 napisany w samym HackerScript (`.hcs`), nie w Pythonie/Rust jak w
 wersji `0.0.1`. Menedzerem pakietow i narzedziem budowania jest
@@ -25,7 +25,7 @@ nie tylko `core`/`std`), sekcja `[build]` w `Bit.hk` **usunieta**
 (plik wejsciowy jest teraz zawsze `cmd/main.hcs`, bez konfiguracji),
 oraz naprawiony blad z duplikujacym sie `cache/` w workspace (patrz
 <<historia-wersji>>).
-| Wersja | `0.6` (ta - self-hostujaca sie, wydawana na GitHub
+| Wersja | `0.7` (ta - self-hostujaca sie, wydawana na GitHub
 Releases) - `0.0.1` to *zamrozona* wersja startowa sprzed bootstrapu
 (patrz <<historia-wersji>>).
 | Licencja | MIT (c) 2026 HackerOS Team
@@ -75,12 +75,15 @@ HackerScript/
     ast_nodes.hcs           definicje Expr/Stmt/typow AST
     typecheck.hcs           diagnostyki (bledy/warningi), builtin-y
     typeinfer.hcs           inferencja typow, sygnatury projektu
-    codegen.hcs             AST -> tekst Rust (~3700 linii, najwiekszy plik)
+    codegen.hcs             AST -> tekst Rust (~4300 linii, najwiekszy plik)
+    codegen_stmt.hcs, codegen_types.hcs, codegen_analysis.hcs   instrukcje i deklaracje; typy Rust; analiza rekurencji i `&mut`
+    semcheck.hcs            analiza semantyczna projektu (E0020-E0025)
     transpiler.hcs          spina lexer/parser/typecheck/codegen w calosc
-    project.hcs             wielo-plikowe skladanie projektu, Cargo.toml
+    project.hcs             wielo-plikowe skladanie projektu
+    project_cargo.hcs, project_cache.hcs   Cargo.toml; cache budowania
     formatter.hcs            formater kodu .hcs
     diagnostics.hcs          renderowanie bledow w stylu rustc (podkreslona linia)
-    main.hcs                 CLI: build/check/lint/fmt/lsp/hlib/js/website (kolorowe, z paskiem postepu)
+    main.hcs                 CLI: build/check/test/lint/fmt/lsp/hlib/js/website (kolorowe, z paskiem postepu)
     playground.hcs           demo/checker uzywany przez playground WASM
     lsp.hcs, lsp_features.hcs   Language Server (hover, definition, completion, rename, references, symbole)
     javascript_backend.hcs, js_runtime.hcs, kotlin_backend.hcs   backendy JS i Kotlin
@@ -103,7 +106,6 @@ HackerScript/
     SYNTAX.md                 pelny opis skladni (w tym get <work:...>, 0.4)
     OS.md                     use <os:...> + target_os() (0.6)
     PERFORMANCE.md            wydajnosc transpilacji + cache budowania (0.6)
-    BIT.md                    kontrakt bit <-> hackerc
     FAST_DIRECT.md            fast direct {backend} - 20 backendow (dynamicznie, bez statycznego linkowania)
     LSP.md                    Language Server (hackerc lsp)
     MULTI_VERSION.md          using <wersja> per plik
@@ -111,19 +113,19 @@ HackerScript/
     JAVASCRIPT.md / WEBSITE.md    backend JavaScript i tryb strony
     HLIB_FORMAT.md            archiwa .hlib
     GRAMMAR.md                gramatyka
-    WORK_INCLUDE_FIX.md       naprawa duplikacji modulow include <work:...>
-    ROADMAP.md                 historia + aktualny stan; lista otwartych punktow: CHANGELOG.md
-  tests/                  testy hackerc: run.sh, cases/, errors/, js/, net/, lsp/, check_links.sh
-  CHANGELOG.md            zmiany per wersja + aktualna lista otwartych punktow
-  SESSION_LOG.md          dziennik pracy (mapa odwolan 'Tura N' z kodu)
-  scripts/                install.sh/remove.sh (HackerOS) + skrypty .hl
-  .github/workflows/      CI (buduje I URUCHAMIA wygenerowany crate) + Release
+    ROADMAP.md                 aktualny stan i lista otwartych punktow
+  tests/                  testy hackerc: run.sh, lang/, errors/, ffi/, hlib/, hlib-hsharp/
+  scripts/                build.sh (budowanie ze zrodel), install.sh + skrypty HackerOS
+  .github/workflows/      CI i Release (oba: scripts/build.sh + tests/run.sh)
 ----
+
+NOTE: `scripts/build.sh` potrzebuje kompilatora etapu zerowego, ktory umie zbudowac biezace zrodla.
+Binarka `hackerc` z publicznego wydania v0.6 tego nie potrafi - trzeba ja w wydaniu podmienic na nowsza
+albo wskazac wlasna: `HACKERC_STAGE0=/sciezka/do/hackerc scripts/build.sh`.
 
 TIP: Wczesniejsza architektura (`hackerc/` w Pythonie) zostala calkowicie
 zastapiona kodem HackerScript powyzej - patrz <<historia-wersji>>
-jesli szukasz kontekstu tej zmiany. Wspolpraca z menedzerem pakietow
-`bit` jest opisana w `docs/BIT.md`.
+jesli szukasz kontekstu tej zmiany.
 
 == Jak to dziala
 
@@ -149,7 +151,7 @@ HackerScript trafiaja do `cache/libs/<nazwa>/` (tryb projektowy) albo
 wprost przez `get <bit:nazwa[::plik]>` (zrodla w `lib/`: `lib/mod.hcs`
 = caly pakiet, `lib/<plik>.hcs` = `::plik`). `bit` ustawia `BIT_LIBS`
 dla `hackerc`; reszte (linkowanie `get <c:...>`/`get <cpp:...>` do
-wygenerowanego crate'a) robi `bit build`. Szczegoly: `docs/BIT.md`.
+wygenerowanego crate'a) robi `bit build`.
 . `using <wersja>` na poczatku pliku (albo `[package] using` w
 `Bit.hk`) -> deklaruje wymagana wersje `hackerc`. Jesli nie jest
 zainstalowana, `bit` pobiera ja *automatycznie* z GitHub Releases:
@@ -193,7 +195,7 @@ dzieli jeden `target/`. Patrz `bit`.
 # hackerc i bit sa binarkami natywnymi (self-hosted) - najprosciej
 # pobrac gotowe wydanie:
 curl -L --fail -o hackerc \
-  https://github.com/HackerOS-Linux-System/HackerScript/releases/download/v0.6/hackerc
+  https://github.com/HackerOS-Linux-System/HackerScript/releases/download/v0.7/hackerc
 chmod +x hackerc
 
 ./hackerc check docs/hello-world/Bit.hk
@@ -281,8 +283,8 @@ wspolny z korzeniem, jak `cargo` dzieli jeden `target/` w calym
 workspace; oraz `@wasm_export` + `bit build --wasm` - pierwszy
 dzialajacy pipeline do WASM, uzyty w nowym `playground/`
 (`playground/cmd/main.hcs` linkuje statycznie caly checker `hackerc`a
-przez `include <work:hackerc::...>`, `playground/web/` to gotowa
-strona w stylu Rust Playground). Mechanizm `using <wersja>` pobiera
+przez `include <work:hackerc::...>`, API playgrounda to funkcja
+`check_source`). Mechanizm `using <wersja>` pobiera
 teraz `v0.4`. Pelny opis: `docs/SYNTAX.md` (sekcje "`get <work:...>`",
 "`include <work:...>`", "`@wasm_export`") i `docs/ROADMAP.md` (sekcja
 "Zrobione w 0.4").
@@ -293,20 +295,24 @@ teraz `v0.4`. Pelny opis: `docs/SYNTAX.md` (sekcje "`get <work:...>`",
 
 | `0.6`
 a|
-*Ta wersja. Wydajnosc i cele.* `use <os:linux|windows|macos|ios|android>` (guard `compile_error!`,
+*Wydajnosc i cele.* `use <os:linux|windows|macos|ios|android>` (guard `compile_error!`,
 wskazowka `target` dla `bit`, `target_os()`, `std:os`); transpilacja ~6x szybsza
 (bez gleboki klonow sygnatur, `push_str` zamiast `format!`, prefiltr leksera); cache budowania
-(`.hks-cache`) i zapis plikow tylko przy zmianie; nowe CI (stage0 -> hackerc), `tests/`. Ta runda: `Dict.items()` (`for k, v in d.items()`), `log()` dla struct/enum, `toml_stringify` i `[[tablice]]` w TOML,
+(`.hks-cache`) i zapis plikow tylko przy zmianie; nowe CI (stage0 -> hackerc). Ta runda: `Dict.items()` (`for k, v in d.items()`), `log()` dla struct/enum, `toml_stringify` i `[[tablice]]` w TOML,
 `http_download`/`http_get_lines`, `run_tee`, LSP `rename`/`references`/`documentSymbol` i `definition` miedzy plikami,
 naprawy: `get <extern:...>`, `hackerc fmt` i literaly napisow, `for x in lista`, classpath Javy w runtime.
-Szczegoly i lista otwartych punktow: `CHANGELOG.md`, `docs/OS.md`, `docs/PERFORMANCE.md`.
+Szczegoly: `docs/OS.md`, `docs/PERFORMANCE.md`, `docs/ROADMAP.md`.
 
-| `0.7` (zmiany w źródłach, numer wydania w `Bit.hk` bez zmian)
-| *Rozszerzenia języka i narzędzi.* Krotki i destrukturyzacja, interpolacja `f"..."`, jawne argumenty typu i
+| `0.7`
+a| *Ta wersja. Rozszerzenia języka i narzędzi.* Krotki i destrukturyzacja, interpolacja `f"..."`, jawne argumenty typu i
 ograniczenia generyków, `trait`/`impl Trait for`, domknięcia i `Fn`, `defer`/`Drop`, konstruktor `hks_new`,
 `allow_unsandboxed`, sandbox z PID/IPC i seccomp także dla `bwrap`, `hackerc website --ssr`, LSP `rename`/
 `references` w workspace, `std:cybersecurity::{kdf,sign}`, `std:process`/`std:term`/`std:http` (limit czasu,
-grupy procesów, klawisze, strumieniowanie). Testy: `tests/run_lang.sh`, `tests/website/run.sh`. Co zostało: `docs/ROADMAP.md`.
+grupy procesów, klawisze, strumieniowanie).
+Ta runda: `hackerc check` z analizą semantyczną (E0020-E0025, też w LSP), nowy `hackerc fmt` (tylko białe znaki),
+`{x:>5}` w f-stringach, `\u{..}`/`\x..`, `&mut self`/`mut self` w traitach, `Fn` w polach struktur, `@test` +
+`hackerc test`, `hackerc rsmap` (błędy `rustc` -> linie `.hcs`), `Drop` raz na wartość, backend Kotlin z `enum`/`impl`,
+`documentSymbol` z AST, podział `codegen.hcs`/`project.hcs`. Testy: `tests/run.sh`. Co zostało: `docs/ROADMAP.md`.
 |===
 
 == Status projektu
