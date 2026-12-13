@@ -1,0 +1,46 @@
+use <lang:kotlin>
+
+enum Shape [
+    Circle(Float),
+    Rect(Float, Float),
+    Dot
+]
+
+struct Counter [
+    n: Int
+]
+
+impl Counter [
+    fun bump(self, by: Int) -> Int [
+        self.n = self.n + by
+        end self.n
+    ]
+]
+
+impl Shape [
+    fun area(self) -> Float [
+        let out = 0.0
+        match self [
+            Circle(r) -> [
+                out = r * r * 3.0
+            ]
+            Rect(w, h) -> [
+                out = w * h
+            ]
+            _ -> [
+                out = 0.0
+            ]
+        ]
+        end out
+    ]
+]
+
+fun main() [
+    let c = Counter(1)
+    log(c.bump(4))
+    let a = Circle(2.0)
+    let b = Rect(2.0, 3.5)
+    let d = Dot
+    log(a.area(), b.area(), d.area())
+    end
+]
