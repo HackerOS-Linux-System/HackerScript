@@ -101,7 +101,6 @@ przeglądarki.
 Programy wspólne dla obu backendów dały identyczne wyjście pod `hackerc`
 (Rust) i pod Node: `control`, `recursion`, `logic`, `scope`, `strings`
 oraz `structs`, `enums`, `lists`, `options` (struct/impl/enum/match/
-listy/Dict/Option/Result/`?`). Programy testowe nie są częścią tego repozytorium, więc to porównanie nie jest odtwarzalne
-automatycznie (patrz `docs/ROADMAP.md`). Przykłady z `docs/js-examples/` (`native_js`, `channels`) są
-budowane i uruchamiane pod Node przez `scripts/verify.sh`.
+listy/Dict/Option/Result/`?`). Programy te nie są częścią repozytorium, więc to porównanie nie jest odtwarzalne
+automatycznie (patrz `docs/ROADMAP.md`).
 Programy z `Int` > 2^53 (`arith`, `algos`) różnią się celowo — patrz wyżej.
