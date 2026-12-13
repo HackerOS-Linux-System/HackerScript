@@ -1,11 +1,11 @@
 [package]
 -> name        => std
--> version     => 0.6
+-> version     => 0.7
 -> description => Biblioteka standardowa HackerScript, 100% .hcs. Importowana przez get std lub get work.
 -> authors     => ["HackerOS Team"]
 -> license     => MIT
 -> lang        => HackerScript
--> using       => 0.6
+-> using       => 0.7
 
 [layout]
 -> lib => lib
