@@ -1,0 +1,104 @@
+include <lexer>
+get <std:string> import <str_split::str_join::str_starts_with::str_to_int::str_index_of>
+get <std:io> import <file_readable>
+
+!!! Zwraca `plik.hcs:linia` dla linii `ln` (liczonej od 1) w tekscie Rusta albo "".
+fun rsmap_lookup(rs_lines: List<Str>, ln: Int) -> Str [
+    let k = ln - 1
+    if k >= rs_lines.len() [
+        k = rs_lines.len() - 1
+    ]
+    while k >= 0 [
+        let l: Str = rs_lines[k].clone()
+        if str_starts_with(l.clone(), "// hcs:") [
+            end l.slice(7, l.len())
+        ]
+        k = k - 1
+    ]
+    end ""
+]
+
+!!! `--> sciezka.rs:L:C` -> (sciezka, L) albo ("", 0).
+fun rsmap_parse_arrow(line: Str) -> List<Str> [
+    let at: Int = 0
+    match str_index_of(line.clone(), "--> ") [
+        Some(p) -> [
+            at = p + 4
+        ]
+        None -> [
+            end []
+        ]
+    ]
+    let rest: Str = line.slice(at, line.len())
+    let parts: List<Str> = str_split(rest, ":")
+    if parts.len() < 3 [
+        end []
+    ]
+    let path_parts: List<Str> = []
+    let i = 0
+    while i < parts.len() - 2 [
+        path_parts.push(parts[i].clone())
+        i = i + 1
+    ]
+    let path: Str = str_join(path_parts, ":")
+    if not (path.len() > 3 and path.slice(path.len() - 3, path.len()) == ".rs") [
+        end []
+    ]
+    end [path, parts[parts.len() - 2].clone()]
+]
+
+fun rsmap_text(log_text: Str, crate_dir: Str) -> Str [
+    let cache: Dict<Str, List<Str>> = dict()
+    let out: List<Str> = []
+    let lines: List<Str> = str_split(log_text, "\n")
+    let i = 0
+    while i < lines.len() [
+        let l: Str = lines[i].clone()
+        out.push(l.clone())
+        let arrow: List<Str> = rsmap_parse_arrow(l.clone())
+        if arrow.len() == 2 [
+            let path: Str = arrow[0].clone()
+            let full: Str = path.clone()
+            if not (path.len() > 0 and path.char_at(0) == "/") [
+                full = crate_dir.clone() + "/" + path.clone()
+            ]
+            if not cache.contains(full.clone()) [
+                let content: List<Str> = []
+                if file_readable(full.clone()) [
+                    match read_file(full.clone()) [
+                        Ok(t) -> [
+                            content = str_split(t.clone(), "\n")
+                        ]
+                        Err(_e) -> [
+                        ]
+                    ]
+                ]
+                cache.insert(full.clone(), content)
+            ]
+            match str_to_int(arrow[1].clone()) [
+                Some(ln) -> [
+                    match cache.fetch(full.clone()) [
+                        Some(content) -> [
+                            let hit: Str = rsmap_lookup(content.clone(), ln)
+                            if hit != "" [
+                                let pad: Str = ""
+                                let p = 0
+                                while p < l.len() and l.char_at(p) == " " [
+                                    pad = pad + " "
+                                    p = p + 1
+                                ]
+                                out.push(pad + " = zrodlo HackerScript: " + hit + " (poczatek elementu, w ktorym jest blad)")
+                            ]
+                        ]
+                        None -> [
+                        ]
+                    ]
+                ]
+                None -> [
+                ]
+            ]
+        ]
+        i = i + 1
+    ]
+    end str_join(out, "\n")
+]
