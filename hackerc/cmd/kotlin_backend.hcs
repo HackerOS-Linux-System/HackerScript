@@ -478,7 +478,17 @@ impl KtGen [
                 self.emit("continue")
             ]
             ExprStmt(e) -> [
-                self.emit(kt_expr(e))
+                !! tylko wywolania maja sens jako instrukcja; `class Vm [ ]` parsowalo sie
+                !! wczesniej jako trzy wyrazenia i dawalo niepoprawny Kotlin z "sukcesem"
+                let probe = e.clone()
+                match probe [
+                    Call(_c, _a) -> [
+                        self.emit(kt_expr(e))
+                    ]
+                    _ -> [
+                        self.fail("wyrazenie `" + kt_expr(e) + "` jako instrukcja (nieznana skladnia?)")
+                    ]
+                ]
             ]
             StructDecl(name, fields, derives) -> [
                 let fl = ""
