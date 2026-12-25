@@ -1,0 +1,1701 @@
+include <lexer>
+get <std:string> import <str_contains::str_join>
+
+struct AnParser [
+    kinds: List<Str>,
+    texts: List<Str>,
+    out: List<Str>,
+    pres: List<Str>,
+    nls: List<Bool>,
+    sps: List<Bool>,
+    lines: List<Int>,
+    cols: List<Int>,
+    pos: Int,
+    error: Str,
+    error_line: Int,
+    error_col: Int,
+    paren: Int,
+    no_trailing: Bool,
+    lambda_body: Bool,
+    declares_end: Bool,
+    own_log: Bool
+]
+
+struct AnResult [
+    ok: Bool,
+    kotlin: Str,
+    message: Str,
+    line: Int,
+    col: Int
+]
+
+fun an_in(s: Str, words: Str) -> Bool [
+    end str_contains(words, " " + s + " ")
+]
+
+fun an_is_modifier(s: Str) -> Bool [
+    end an_in(s, " private public internal protected override open abstract sealed data enum inner annotation companion const lateinit suspend inline operator infix vararg crossinline noinline reified final value tailrec external expect actual async ")
+]
+
+fun an_is_decl_word(s: Str) -> Bool [
+    end an_in(s, " fun val var class interface object typealias struct constructor init let const impl trait ")
+]
+
+impl AnParser [
+    !! -- tokeny -----------------------------------------------------
+    fun peek_at(self, k: Int) -> Str [
+        let i = self.pos + k
+        if i >= self.texts.len() [
+            end ""
+        ]
+        end self.texts[i].clone()
+    ]
+
+    fun peek(self) -> Str [
+        end self.peek_at(0)
+    ]
+
+    fun kind_at(self, k: Int) -> Str [
+        let i = self.pos + k
+        if i >= self.kinds.len() [
+            end "eof"
+        ]
+        end self.kinds[i].clone()
+    ]
+
+    fun kind(self) -> Str [
+        end self.kind_at(0)
+    ]
+
+    fun nl_at(self, k: Int) -> Bool [
+        let i = self.pos + k
+        if i >= self.nls.len() [
+            end true
+        ]
+        end self.nls[i]
+    ]
+
+    fun sp_at(self, k: Int) -> Bool [
+        let i = self.pos + k
+        if i >= self.sps.len() [
+            end true
+        ]
+        end self.sps[i]
+    ]
+
+    fun failed(self) -> Bool [
+        end self.error != ""
+    ]
+
+    fun at_end(self) -> Bool [
+        end self.failed() or self.kind() == "eof"
+    ]
+
+    fun fail(self, msg: Str) [
+        if self.error == "" [
+            let i = self.pos
+            if i >= self.lines.len() [
+                i = self.lines.len() - 1
+            ]
+            self.error = msg
+            self.error_line = self.lines[i]
+            self.error_col = self.cols[i]
+            self.pos = self.texts.len() - 1
+        ]
+    ]
+
+    fun advance(self) [
+        if self.pos < self.texts.len() - 1 [
+            self.pos = self.pos + 1
+        ]
+    ]
+
+    fun set(self, i: Int, s: Str) [
+        if not self.failed() [
+            self.out[i] = s
+        ]
+    ]
+
+    fun replace(self, s: Str) [
+        self.set(self.pos, s)
+        self.advance()
+    ]
+
+    fun prefix(self, i: Int, s: Str) [
+        if not self.failed() [
+            let cur: Str = self.out[i].clone()
+            self.out[i] = s + cur
+        ]
+    ]
+
+    fun suffix(self, i: Int, s: Str) [
+        if not self.failed() [
+            let cur: Str = self.out[i].clone()
+            self.out[i] = cur + s
+        ]
+    ]
+
+    fun accept(self, s: Str) -> Bool [
+        if self.peek() == s and self.kind() != "str" [
+            self.advance()
+            end true
+        ]
+        end false
+    ]
+
+    fun expect(self, s: Str) [
+        if not self.accept(s.clone()) [
+            let got = self.peek()
+            if self.kind() == "eof" [
+                got = "koniec pliku"
+            ]
+            self.fail("oczekiwano '" + s + "', jest '" + got + "'")
+        ]
+    ]
+
+    fun ident(self) [
+        if self.kind() == "id" [
+            self.advance()
+        ] else [
+            self.fail("oczekiwano identyfikatora, jest '" + self.peek() + "'")
+        ]
+    ]
+
+    fun dotted(self) [
+        self.ident()
+        while self.peek() == "." and not self.failed() [
+            self.advance()
+            if not self.accept("*") [
+                self.ident()
+            ]
+        ]
+    ]
+
+    !! -- plik -------------------------------------------------------
+    fun file(self) [
+        while not self.at_end() [
+            if self.peek() == "@" and self.peek_at(1) == "file" [
+                self.annotation()
+            ] elif self.peek() == "use" and self.peek_at(1) == "<" [
+                self.use_directive()
+            ] elif self.peek() == "package" or self.peek() == "import" [
+                self.advance()
+                self.dotted()
+                if self.peek() == "as" [
+                    self.advance()
+                    self.ident()
+                ]
+                self.accept(";")
+                if not self.nl_at(0) [
+                    self.fail("oczekiwano nowej linii po deklaracji")
+                ]
+            ] elif self.peek() == "get" and self.peek_at(1) == "<" [
+                self.fail("`get <...>` nie dziala na Androidzie - uzyj `import pakiet.Nazwa` i zaleznosci w Gradle")
+            ] elif self.accept(";") [
+                continue
+            ] else [
+                if not self.starts_decl() [
+                    self.fail("na poziomie pliku dozwolone sa tylko deklaracje, jest '" + self.peek() + "'")
+                ]
+                self.declaration()
+                self.end_of_statement()
+            ]
+        ]
+    ]
+
+    fun use_directive(self) [
+        while not self.at_end() [
+            let t = self.peek()
+            self.replace("")
+            if t == ">" [
+                break
+            ]
+        ]
+        !! spacje miedzy tokenami dyrektywy zostaja - to tylko puste miejsce
+    ]
+
+    fun end_of_statement(self) [
+        if self.accept(";") [
+            end
+        ]
+        if self.peek() == "]" or self.at_end() or self.nl_at(0) [
+            end
+        ]
+        self.fail("nieoczekiwane '" + self.peek() + "' - brak nowej linii lub `;` (albo skladnia nieobslugiwana)")
+    ]
+
+    !! Czy od biezacego tokenu zaczyna sie deklaracja (po adnotacjach i modyfikatorach).
+    fun starts_decl(self) -> Bool [
+        let k = 0
+        while true [
+            let t = self.peek_at(k)
+            if t == "@" [
+                k = k + 2
+                while self.peek_at(k) == "." or self.peek_at(k) == ":" [
+                    k = k + 2
+                ]
+                if self.peek_at(k) == "(" [
+                    let depth = 0
+                    while self.kind_at(k) != "eof" [
+                        if self.peek_at(k) == "(" [
+                            depth = depth + 1
+                        ]
+                        if self.peek_at(k) == ")" [
+                            depth = depth - 1
+                        ]
+                        k = k + 1
+                        if depth == 0 [
+                            break
+                        ]
+                    ]
+                ]
+                continue
+            ]
+            if an_is_decl_word(t.clone()) [
+                if t == "object" and self.kind_at(k + 1) != "id" and k == 0 [
+                    end false
+                ]
+                if t == "constructor" or t == "init" [
+                    end true
+                ]
+                end self.kind_at(k + 1) == "id" or self.peek_at(k + 1) == "(" or self.peek_at(k + 1) == "<" or (t == "object")
+            ]
+            if t == "enum" [
+                end self.kind_at(k + 1) == "id"
+            ]
+            if t == "companion" [
+                end self.peek_at(k + 1) == "object"
+            ]
+            if an_is_modifier(t) and self.kind_at(k + 1) == "id" or an_is_modifier(self.peek_at(k)) and self.peek_at(k + 1) == "@" [
+                k = k + 1
+                continue
+            ]
+            end false
+        ]
+        end false
+    ]
+
+    fun annotation(self) [
+        self.expect("@")
+        self.ident()
+        if self.peek() == ":" and not self.sp_at(0) [
+            self.advance()
+            self.ident()
+        ]
+        while self.peek() == "." and not self.failed() [
+            self.advance()
+            self.ident()
+        ]
+        if self.peek() == "<" and not self.sp_at(0) [
+            self.type_args()
+        ]
+        if self.peek() == "(" and not self.sp_at(0) [
+            self.call_args()
+        ]
+    ]
+
+    fun modifiers(self) [
+        while not self.at_end() [
+            let t = self.peek()
+            if t == "@" [
+                self.annotation()
+            ] elif t == "async" [
+                self.replace("suspend")
+            ] elif an_is_modifier(t.clone()) and (self.kind_at(1) == "id" or self.peek_at(1) == "@") [
+                !! `enum Nazwa [` (bez `class`) obsluguje `declaration`
+                if t == "enum" and self.peek_at(1) != "class" [
+                    end
+                ]
+                self.advance()
+            ] else [
+                end
+            ]
+        ]
+    ]
+
+    fun declaration(self) [
+        self.modifiers()
+        let t = self.peek()
+        if t == "fun" [
+            if self.peek_at(1) == "interface" [
+                self.advance()
+                self.class_decl()
+            ] else [
+                self.fun_decl()
+            ]
+        ] elif t == "val" or t == "var" [
+            self.property()
+        ] elif t == "let" [
+            self.set(self.pos, "var")
+            self.property()
+        ] elif t == "const" [
+            !! `const X = 1` (HackerScript) -> `const val X = 1`
+            self.set(self.pos, "const val")
+            self.property()
+        ] elif t == "class" or t == "interface" or t == "object" [
+            self.class_decl()
+        ] elif t == "struct" [
+            self.struct_decl()
+        ] elif t == "enum" [
+            self.set(self.pos, "enum class")
+            self.advance()
+            self.ident()
+            self.enum_body()
+        ] elif t == "typealias" [
+            self.advance()
+            self.ident()
+            if self.peek() == "<" [
+                self.type_params()
+            ]
+            self.expect("=")
+            self.type_ref()
+        ] elif t == "init" [
+            self.advance()
+            self.block()
+        ] elif t == "constructor" [
+            self.advance()
+            self.params()
+            if self.accept(":") [
+                if self.peek() != "this" and self.peek() != "super" [
+                    self.fail("oczekiwano `this(...)` albo `super(...)`")
+                ]
+                self.advance()
+                self.call_args()
+            ]
+            if self.peek() == "[" [
+                self.block()
+            ]
+        ] elif t == "impl" or t == "trait" [
+            self.fail("`" + t + "` nie istnieje w dialekcie Android - uzyj `interface` albo funkcji rozszerzajacej `fun Typ.nazwa()`")
+        ] else [
+            self.fail("oczekiwano deklaracji, jest '" + t + "'")
+        ]
+    ]
+
+    !! -- typy -------------------------------------------------------
+    fun type_params(self) [
+        self.expect("<")
+        while not self.at_end() and self.peek() != ">" [
+            while self.peek() == "reified" or self.peek() == "in" or self.peek() == "out" [
+                self.advance()
+            ]
+            self.ident()
+            if self.accept(":") [
+                self.type_ref()
+            ]
+            if not self.accept(",") [
+                break
+            ]
+        ]
+        self.expect(">")
+    ]
+
+    fun type_args(self) [
+        self.expect("<")
+        while not self.at_end() and self.peek() != ">" [
+            if not self.accept("*") [
+                if self.peek() == "in" or self.peek() == "out" [
+                    self.advance()
+                ]
+                self.type_ref()
+            ]
+            if not self.accept(",") [
+                break
+            ]
+        ]
+        self.expect(">")
+    ]
+
+    fun type_ref(self) [
+        while self.peek() == "@" and not self.failed() [
+            self.annotation()
+        ]
+        if self.peek() == "suspend" [
+            self.advance()
+        ]
+        if self.peek() == "Fn" and self.peek_at(1) == "(" [
+            self.replace("")
+        ]
+        if self.accept("(") [
+            while not self.at_end() and self.peek() != ")" [
+                if self.kind() == "id" and self.peek_at(1) == ":" [
+                    self.advance()
+                    self.advance()
+                ]
+                self.type_ref()
+                if not self.accept(",") [
+                    break
+                ]
+            ]
+            self.expect(")")
+            if self.peek() == "->" [
+                self.advance()
+                self.type_ref()
+                end
+            ]
+            while self.accept("?") [
+                continue
+            ]
+        ] else [
+            while not self.failed() [
+                let t = self.peek()
+                self.ident()
+                if self.peek() == "<" [
+                    self.type_args()
+                ]
+                while self.peek() == "?" and not self.failed() [
+                    self.advance()
+                ]
+                !! `?:` po typie to elvis, `?.` - typ odbiorcy nullowalnego (`String?.() -> T`)
+                if self.peek() == "?." and self.peek_at(1) == "(" [
+                    self.advance()
+                    self.type_ref()
+                    end
+                ]
+                if self.peek() == "." [
+                    if self.peek_at(1) == "(" [
+                        self.advance()
+                        self.type_ref()
+                        end
+                    ]
+                    self.advance()
+                    continue
+                ]
+                break
+            ]
+        ]
+    ]
+
+    !! -- deklaracje -------------------------------------------------
+    fun params(self) [
+        self.expect("(")
+        let saved_paren = self.paren
+        let saved_nt = self.no_trailing
+        self.paren = self.paren + 1
+        self.no_trailing = false
+        while not self.at_end() and self.peek() != ")" [
+            self.modifiers()
+            if self.peek() == "val" or self.peek() == "var" [
+                self.advance()
+            ]
+            self.ident()
+            self.expect(":")
+            self.type_ref()
+            if self.accept("=") [
+                self.expression()
+            ]
+            if not self.accept(",") [
+                break
+            ]
+        ]
+        self.paren = saved_paren
+        self.no_trailing = saved_nt
+        self.expect(")")
+    ]
+
+    !! `Nazwa`, `Typ.nazwa`, `List<T>.nazwa`, `String?.nazwa`
+    fun receiver_and_name(self) [
+        self.ident()
+        while not self.failed() [
+            if self.peek() == "<" [
+                self.type_args()
+            ]
+            if self.accept("?.") [
+                self.ident()
+                continue
+            ]
+            self.accept("?")
+            if self.accept(".") [
+                self.ident()
+                continue
+            ]
+            break
+        ]
+    ]
+
+    fun fun_decl(self) [
+        self.expect("fun")
+        if self.peek() == "<" [
+            self.type_params()
+        ]
+        self.receiver_and_name()
+        if self.peek() == "<" [
+            self.fail("parametry typu pisze sie przed nazwa: `fun <T> nazwa()`")
+        ]
+        self.params()
+        if self.peek() == "->" or self.peek() == ":" [
+            self.replace(":")
+            self.type_ref()
+        ]
+        if self.peek() == "where" [
+            self.fail("klauzula `where` nie jest obslugiwana")
+        ]
+        if self.peek() == "[" [
+            self.block()
+        ] elif self.peek() == "=" [
+            self.advance()
+            self.expression()
+        ] elif not (self.nl_at(0) or self.peek() == "]" or self.peek() == ";") [
+            self.fail("oczekiwano `[`, `=` albo konca linii po sygnaturze funkcji")
+        ]
+    ]
+
+    fun property(self) [
+        self.advance()
+        if self.peek() == "<" [
+            self.type_params()
+        ]
+        if self.accept("(") [
+            while not self.at_end() and self.peek() != ")" [
+                self.ident()
+                if self.accept(":") [
+                    self.type_ref()
+                ]
+                if not self.accept(",") [
+                    break
+                ]
+            ]
+            self.expect(")")
+        ] else [
+            self.receiver_and_name()
+        ]
+        if self.accept(":") [
+            self.type_ref()
+        ]
+        if self.accept("=") [
+            self.expression()
+        ] elif self.peek() == "by" [
+            self.advance()
+            self.expression()
+        ]
+        while self.starts_accessor() and not self.failed() [
+            self.accessor()
+        ]
+    ]
+
+    fun starts_accessor(self) -> Bool [
+        let k = 0
+        while an_is_modifier(self.peek_at(k)) or self.peek_at(k) == "@" [
+            if self.peek_at(k) == "@" [
+                k = k + 1
+            ]
+            k = k + 1
+        ]
+        let t = self.peek_at(k)
+        if t != "get" and t != "set" [
+            end false
+        ]
+        !! `private set` bez ciala albo `get() ...`
+        if self.peek_at(k + 1) == "(" and not self.sp_at(k + 1) [
+            end self.peek_at(k + 2) == ")" and t == "get" or t == "set" and self.kind_at(k + 2) == "id"
+        ]
+        end k > 0 and (self.nl_at(k + 1) or self.peek_at(k + 1) == "]")
+    ]
+
+    fun accessor(self) [
+        self.modifiers()
+        let is_set = self.peek() == "set"
+        self.advance()
+        if self.peek() != "(" [
+            end
+        ]
+        self.advance()
+        if is_set [
+            self.ident()
+            if self.accept(":") [
+                self.type_ref()
+            ]
+        ]
+        self.expect(")")
+        if self.peek() == ":" or self.peek() == "->" [
+            self.replace(":")
+            self.type_ref()
+        ]
+        if self.peek() == "[" [
+            self.block()
+        ] else [
+            self.expect("=")
+            self.expression()
+        ]
+    ]
+
+    fun class_decl(self) [
+        let is_object = self.peek() == "object"
+        self.advance()
+        !! `companion object [` moze nie miec nazwy
+        if self.peek() != "[" and self.peek() != ":" [
+            self.ident()
+        ]
+        if self.peek() == "<" [
+            self.type_params()
+        ]
+        let is_enum = false
+        let back = self.pos - 1
+        while back >= 0 and back > self.pos - 12 [
+            if self.texts[back].clone() == "class" and back > 0 [
+                if self.texts[back - 1].clone() == "enum" [
+                    is_enum = true
+                ]
+                break
+            ]
+            back = back - 1
+        ]
+        while (self.peek() == "@" or an_is_modifier(self.peek())) and not self.failed() [
+            self.modifiers()
+            if self.peek() != "constructor" [
+                self.fail("oczekiwano `constructor`")
+            ]
+        ]
+        self.accept("constructor")
+        if self.peek() == "(" [
+            if is_object [
+                self.fail("`object` nie ma konstruktora")
+            ]
+            self.params()
+        ]
+        if self.accept(":") [
+            self.supertypes()
+        ]
+        if self.peek() == "[" [
+            if is_enum [
+                self.enum_body()
+            ] else [
+                self.class_body()
+            ]
+        ]
+    ]
+
+    fun supertypes(self) [
+        let saved = self.no_trailing
+        self.no_trailing = true
+        while not self.failed() [
+            self.type_ref()
+            if self.peek() == "(" [
+                self.call_args()
+            ]
+            if self.accept("by") [
+                self.expression()
+            ]
+            if not self.accept(",") [
+                break
+            ]
+        ]
+        self.no_trailing = saved
+    ]
+
+    fun class_body(self) [
+        if self.peek() != "[" [
+            self.fail("oczekiwano `[`")
+        ]
+        self.replace("{")
+        while not self.at_end() and self.peek() != "]" [
+            if self.accept(";") [
+                continue
+            ]
+            if not self.starts_decl() [
+                self.fail("w ciele klasy dozwolone sa tylko deklaracje, jest '" + self.peek() + "'")
+            ]
+            self.declaration()
+            self.end_of_statement()
+        ]
+        self.close("}")
+    ]
+
+    fun close(self, s: Str) [
+        if self.peek() != "]" [
+            self.fail("brak `]` zamykajacego blok, jest '" + self.peek() + "'")
+        ]
+        self.replace(s)
+    ]
+
+    fun enum_body(self) [
+        if self.peek() != "[" [
+            self.fail("oczekiwano `[`")
+        ]
+        self.replace("{")
+        while not self.at_end() and self.peek() != "]" and self.peek() != ";" and not self.starts_decl() [
+            while self.peek() == "@" [
+                self.annotation()
+            ]
+            self.ident()
+            if self.peek() == "(" [
+                if not self.peek_is_value_args() [
+                    self.fail("warianty z polami: uzyj `sealed class` z `data class` w srodku")
+                ]
+                self.call_args()
+            ]
+            if self.peek() == "[" [
+                self.class_body()
+            ]
+            if not self.accept(",") [
+                break
+            ]
+        ]
+        self.accept(";")
+        while not self.at_end() and self.peek() != "]" [
+            if not self.starts_decl() [
+                self.fail("oczekiwano deklaracji w ciele enum (po wariantach daj `;`)")
+            ]
+            self.declaration()
+            self.end_of_statement()
+        ]
+        self.close("}")
+    ]
+
+    !! `A(1)` to argumenty; `A(Float)` (stary enum HackerScript) to typ - odrzucamy.
+    fun peek_is_value_args(self) -> Bool [
+        let t = self.peek_at(1)
+        end not an_in(t, " Int Float Str Bool Long Double String Boolean List ")
+    ]
+
+    !! `struct P [ x: Int, y: Str = "a" ]` -> `data class P( var x: Int, ... )`
+    fun struct_decl(self) [
+        self.replace("data class")
+        self.ident()
+        if self.peek() == "<" [
+            self.type_params()
+        ]
+        if self.peek() != "[" [
+            self.fail("oczekiwano `[` po nazwie struct")
+        ]
+        self.replace("(")
+        self.paren = self.paren + 1
+        while not self.at_end() and self.peek() != "]" [
+            while self.peek() == "@" [
+                self.annotation()
+            ]
+            if self.peek() != "val" and self.peek() != "var" [
+                self.prefix(self.pos, "var ")
+            ] else [
+                self.advance()
+            ]
+            self.ident()
+            self.expect(":")
+            self.type_ref()
+            if self.accept("=") [
+                self.expression()
+            ]
+            if not self.accept(",") [
+                break
+            ]
+        ]
+        self.paren = self.paren - 1
+        self.close(")")
+    ]
+
+    !! -- instrukcje -------------------------------------------------
+    fun block(self) [
+        if self.peek() != "[" [
+            self.fail("oczekiwano `[` rozpoczynajacego blok, jest '" + self.peek() + "'")
+        ]
+        self.replace("{")
+        let outer = self.lambda_body
+        self.lambda_body = false
+        self.statements()
+        self.lambda_body = outer
+        self.close("}")
+    ]
+
+    fun statements(self) [
+        let saved_paren = self.paren
+        let saved_nt = self.no_trailing
+        self.paren = 0
+        self.no_trailing = false
+        let is_lambda = self.lambda_body
+        while not self.at_end() and self.peek() != "]" [
+            self.lambda_body = is_lambda
+            if self.accept(";") [
+                continue
+            ]
+            self.statement()
+            self.end_of_statement()
+        ]
+        self.paren = saved_paren
+        self.no_trailing = saved_nt
+    ]
+
+    fun statement(self) [
+        if self.kind() == "id" and self.peek_at(1) == "@" and not self.sp_at(1) and not an_in(self.peek(), " end return break continue this super ") [
+            self.advance()
+            self.advance()
+        ]
+        if self.starts_decl() [
+            self.declaration()
+            end
+        ]
+        let t = self.peek()
+        if t == "for" [
+            self.for_loop()
+        ] elif t == "while" [
+            self.while_loop()
+        ] elif t == "do" and self.peek_at(1) == "[" [
+            self.advance()
+            self.block()
+            if self.peek() != "while" [
+                self.fail("oczekiwano `while` po bloku `do`")
+            ]
+            self.advance()
+            self.condition()
+        ] elif t == "[" and self.lambda_body [
+            !! `[ [ false ] ]`: ostatnie wyrazenie lambdy moze byc lambda (jej wartosc)
+            self.lambda()
+            if self.peek() != "]" [
+                self.fail("samodzielna lambda jest dozwolona tylko jako ostatnie wyrazenie lambdy")
+            ]
+        ] elif t == "[" [
+            self.fail("samodzielny blok `[ ... ]` nic by nie wykonal - usun nawiasy albo uzyj `run [ ... ]`")
+        ] else [
+            while self.peek() == "@" and not self.failed() [
+                self.annotation()
+            ]
+            self.expression()
+            let op = self.peek()
+            if op == "=" or op == "+=" or op == "-=" or op == "*=" or op == "/=" or op == "%=" [
+                self.advance()
+                self.expression()
+            ]
+        ]
+    ]
+
+    !! Warunek bez nawiasow: `if a > b [` -> `if (a > b) {`
+    fun condition(self) [
+        let start = self.pos
+        let saved = self.no_trailing
+        self.no_trailing = true
+        self.expression()
+        self.no_trailing = saved
+        self.prefix(start, "(")
+        self.suffix(self.pos - 1, ")")
+    ]
+
+    !! Kotlinowe `if (c) ...`: warunek w nawiasach, a po `)` nie stoi `[` ani operator,
+    !! ktory kontynuowalby warunek (`if (a or b) and c [`).
+    fun braceless_ahead(self) -> Bool [
+        if self.peek() != "(" [
+            end false
+        ]
+        let k = 0
+        let depth = 0
+        while self.kind_at(k) != "eof" [
+            let t = self.peek_at(k)
+            if t == "(" and self.kind_at(k) == "op" [
+                depth = depth + 1
+            ]
+            if t == ")" and self.kind_at(k) == "op" [
+                depth = depth - 1
+                if depth == 0 [
+                    break
+                ]
+            ]
+            k = k + 1
+        ]
+        let n = self.peek_at(k + 1)
+        if n == "[" [
+            end false
+        ]
+        if an_in(n, " and or == != === !== < > <= >= . ?. ?: * / % in is as ") [
+            end false
+        ]
+        if n == "!" and (self.peek_at(k + 2) == "in" or self.peek_at(k + 2) == "is") [
+            end false
+        ]
+        end true
+    ]
+
+    fun paren_condition(self) [
+        self.expect("(")
+        let saved_paren = self.paren
+        let saved_nt = self.no_trailing
+        self.paren = self.paren + 1
+        self.no_trailing = false
+        self.expression()
+        self.paren = saved_paren
+        self.no_trailing = saved_nt
+        self.expect(")")
+    ]
+
+    !! cialo `if`/`while`/`for`: blok albo (po nawiasach) pojedyncza instrukcja
+    fun body(self) [
+        if self.peek() == "[" [
+            self.block()
+        ] else [
+            if self.starts_decl() [
+                self.fail("deklaracja wymaga bloku `[ ... ]`")
+            ]
+            let saved_paren = self.paren
+            let saved_nt = self.no_trailing
+            let saved_lambda = self.lambda_body
+            self.paren = 0
+            self.no_trailing = false
+            self.lambda_body = false
+            self.statement()
+            self.paren = saved_paren
+            self.no_trailing = saved_nt
+            self.lambda_body = saved_lambda
+        ]
+    ]
+
+    fun while_loop(self) [
+        self.advance()
+        if self.braceless_ahead() [
+            self.paren_condition()
+            self.body()
+        ] else [
+            self.condition()
+            self.block()
+        ]
+    ]
+
+    !! `for x in xs [`, `for (a, b) in m [` oraz Kotlinowe `for (x in xs) ...`
+    fun for_loop(self) [
+        self.advance()
+        let start = self.pos
+        let kotlin_style = false
+        if self.accept("(") [
+            if self.peek() == "(" [
+                kotlin_style = true
+                self.loop_var()
+            ] else [
+                while not self.at_end() and self.peek() != ")" and self.peek() != "in" [
+                    self.ident()
+                    if self.accept(":") [
+                        self.type_ref()
+                    ]
+                    if not self.accept(",") [
+                        break
+                    ]
+                ]
+                if self.peek() == "in" [
+                    kotlin_style = true
+                ] else [
+                    self.expect(")")
+                ]
+            ]
+        ] else [
+            self.ident()
+        ]
+        if not kotlin_style [
+            self.prefix(start, "(")
+        ]
+        self.expect("in")
+        let saved = self.no_trailing
+        let saved_paren = self.paren
+        self.no_trailing = not kotlin_style
+        if kotlin_style [
+            self.paren = self.paren + 1
+            self.no_trailing = false
+        ]
+        self.expression()
+        self.no_trailing = saved
+        self.paren = saved_paren
+        if kotlin_style [
+            self.expect(")")
+            self.body()
+        ] else [
+            self.suffix(self.pos - 1, ")")
+            self.block()
+        ]
+    ]
+
+    fun loop_var(self) [
+        self.expect("(")
+        while not self.at_end() and self.peek() != ")" [
+            self.ident()
+            if not self.accept(",") [
+                break
+            ]
+        ]
+        self.expect(")")
+    ]
+
+    fun if_expr(self) [
+        self.advance()
+        while not self.failed() [
+            if self.braceless_ahead() [
+                self.paren_condition()
+                self.body()
+            ] else [
+                self.condition()
+                self.block()
+            ]
+            if self.peek() == "elif" [
+                self.replace("else if")
+                continue
+            ]
+            if self.peek() == "else" and self.peek_at(1) != "->" [
+                self.advance()
+                if self.peek() == "if" [
+                    self.advance()
+                    continue
+                ]
+                self.body()
+            ]
+            break
+        ]
+    ]
+
+    fun when_expr(self) [
+        self.advance()
+        if self.peek() == "(" and self.peek_at(1) == "val" [
+            !! Kotlinowe `when (val x = f())`
+            self.advance()
+            self.advance()
+            self.ident()
+            if self.accept(":") [
+                self.type_ref()
+            ]
+            self.expect("=")
+            self.paren = self.paren + 1
+            self.expression()
+            self.paren = self.paren - 1
+            self.expect(")")
+        ] elif self.peek() != "[" [
+            let start = self.pos
+            let saved = self.no_trailing
+            self.no_trailing = true
+            if self.accept("val") [
+                self.ident()
+                self.expect("=")
+            ]
+            self.expression()
+            self.no_trailing = saved
+            self.prefix(start, "(")
+            self.suffix(self.pos - 1, ")")
+        ]
+        if self.peek() != "[" [
+            self.fail("oczekiwano `[` po `when`")
+        ]
+        self.replace("{")
+        let saved_paren = self.paren
+        self.paren = 0
+        while not self.at_end() and self.peek() != "]" [
+            if not self.accept("else") [
+                while not self.failed() [
+                    if self.peek() == "is" [
+                        self.advance()
+                        self.type_ref()
+                    ] elif self.peek() == "!" and self.peek_at(1) == "is" [
+                        self.advance()
+                        self.advance()
+                        self.type_ref()
+                    ] elif self.peek() == "in" [
+                        self.advance()
+                        self.expression()
+                    ] elif self.peek() == "!" and self.peek_at(1) == "in" [
+                        self.advance()
+                        self.advance()
+                        self.expression()
+                    ] else [
+                        self.expression()
+                    ]
+                    if not self.accept(",") [
+                        break
+                    ]
+                    if self.peek() == "->" [
+                        break
+                    ]
+                ]
+            ]
+            self.expect("->")
+            if self.peek() == "[" [
+                self.block()
+            ] else [
+                self.statement()
+            ]
+            self.end_of_statement()
+        ]
+        self.paren = saved_paren
+        self.close("}")
+    ]
+
+    fun try_expr(self) [
+        self.advance()
+        self.block()
+        let any = false
+        while self.peek() == "catch" and not self.failed() [
+            any = true
+            self.advance()
+            let wrapped = self.accept("(")
+            let start = self.pos
+            self.ident()
+            self.expect(":")
+            self.type_ref()
+            if wrapped [
+                self.expect(")")
+            ] else [
+                self.prefix(start, "(")
+                self.suffix(self.pos - 1, ")")
+            ]
+            self.block()
+        ]
+        if self.peek() == "finally" [
+            any = true
+            self.advance()
+            self.block()
+        ]
+        if not any [
+            self.fail("`try` wymaga `catch` albo `finally`")
+        ]
+    ]
+
+    !! `end`/`return`/`break`/`continue`/`throw`
+    fun jump(self) [
+        let t = self.peek()
+        if t == "end" [
+            self.set(self.pos, "return")
+        ]
+        self.advance()
+        let labelled = false
+        if self.peek() == "@" and not self.sp_at(0) [
+            self.advance()
+            self.ident()
+            labelled = true
+        ]
+        if t == "throw" [
+            self.expression()
+            end
+        ]
+        if t == "end" or t == "return" [
+            let n = self.peek()
+            if not (self.nl_at(0) or n == "]" or n == ";" or n == ")" or n == "," or self.kind() == "eof") [
+                self.expression()
+            ]
+        ]
+    ]
+
+    !! -- wyrazenia --------------------------------------------------
+    !! Priorytet operatora binarnego (0 = to nie operator, ktory moze tu stac).
+    fun binary_level(self) -> Int [
+        if self.kind() == "str" or self.kind() == "eof" [
+            end 0
+        ]
+        let t = self.peek()
+        let level = 0
+        if t == "or" [
+            level = 1
+        ] elif t == "and" [
+            level = 2
+        ] elif t == "==" or t == "!=" or t == "===" or t == "!==" [
+            level = 3
+        ] elif t == "<" or t == ">" or t == "<=" or t == ">=" [
+            level = 4
+        ] elif t == "in" or t == "is" [
+            level = 5
+        ] elif t == "!" and (self.peek_at(1) == "in" or self.peek_at(1) == "is") and not self.sp_at(1) [
+            level = 5
+        ] elif t == "?:" [
+            level = 6
+        ] elif an_in(t, " to until downTo step shl shr ushr xor zip with bitand bitor ") [
+            level = 7
+        ] elif t == ".." or t == "..<" [
+            level = 8
+        ] elif t == "+" or t == "-" [
+            level = 9
+        ] elif t == "*" or t == "/" or t == "%" [
+            level = 10
+        ] elif t == "as" [
+            level = 11
+        ]
+        !! wlasne funkcje infix (`A provides b`): nazwa i nastepny operand w tej samej linii;
+        !! czy to naprawde `infix fun`, sprawdza kotlinc
+        if level == 0 and self.kind() == "id" and not self.nl_at(0) and not self.nl_at(1) and not an_in(t, " else elif in is as and or not by catch finally where if when val var fun while for return end ") [
+            let k1 = self.kind_at(1)
+            let n1 = self.peek_at(1)
+            if (k1 == "id" and not an_in(n1, " else elif in is as and or ")) or k1 == "num" or k1 == "str" or k1 == "chr" or n1 == "(" or n1 == "[" [
+                level = 7
+            ]
+        ]
+        !! w nowej linii (poza nawiasami) wyrazenie moga kontynuowac tylko te:
+        if self.nl_at(0) and self.paren == 0 and not (t == "or" or t == "and" or t == "?:") [
+            end 0
+        ]
+        end level
+    ]
+
+    fun expression(self) [
+        self.binary(1)
+    ]
+
+    fun binary(self, min_level: Int) [
+        self.unary()
+        while not self.failed() [
+            if self.peek() == "&&" or self.peek() == "||" [
+                self.fail("uzyj `and` / `or` zamiast `&&` / `||`")
+                end
+            ]
+            let level = self.binary_level()
+            if level < min_level or level == 0 [
+                end
+            ]
+            let t = self.peek()
+            if t == "and" [
+                self.replace("&&")
+                self.binary(level + 1)
+            ] elif t == "or" [
+                self.replace("||")
+                self.binary(level + 1)
+            ] elif t == "is" [
+                self.advance()
+                self.type_ref()
+            ] elif t == "!" [
+                self.advance()
+                if self.peek() == "is" [
+                    self.advance()
+                    self.type_ref()
+                ] else [
+                    self.advance()
+                    self.binary(level + 1)
+                ]
+            ] elif t == "bitand" [
+                self.replace("and")
+                self.binary(level + 1)
+            ] elif t == "bitor" [
+                self.replace("or")
+                self.binary(level + 1)
+            ] elif t == "as" [
+                self.advance()
+                if self.peek() == "?" and not self.sp_at(0) [
+                    self.advance()
+                ]
+                self.type_ref()
+            ] else [
+                self.advance()
+                self.binary(level + 1)
+            ]
+        ]
+    ]
+
+    fun unary(self) [
+        let t = self.peek()
+        if self.kind() != "str" [
+            if t == "not" [
+                self.replace("!")
+                self.unary()
+                end
+            ]
+            if t == "-" or t == "+" or t == "!" or t == "++" or t == "--" [
+                self.advance()
+                self.unary()
+                end
+            ]
+        ]
+        self.postfix()
+    ]
+
+    !! Od `<`: czy to argumenty typu (`remember<Int>(...)`), a nie porownanie.
+    fun generic_ahead(self) -> Bool [
+        let k = 0
+        let depth = 0
+        while self.kind_at(k) != "eof" [
+            let t = self.peek_at(k)
+            if t == "<" [
+                depth = depth + 1
+            ] elif t == ">" [
+                depth = depth - 1
+                if depth == 0 [
+                    let n = self.peek_at(k + 1)
+                    end n == "(" or n == "[" or n == "." or n == "::"
+                ]
+            ] elif not (self.kind_at(k) == "id" or t == "." or t == "," or t == "?" or t == "*" or t == "(" or t == ")" or t == "->") [
+                end false
+            ]
+            k = k + 1
+        ]
+        end false
+    ]
+
+    fun postfix(self) [
+        let callable = self.primary()
+        while not self.at_end() [
+            let t = self.peek()
+            if self.kind() == "str" [
+                end
+            ]
+            if t == "." or t == "?." [
+                if self.peek_at(1) == "unwrap" and self.peek_at(2) == "(" and self.peek_at(3) == ")" [
+                    if t == "?." [
+                        self.fail("`?.unwrap()` nie ma sensu - uzyj `.unwrap()`")
+                    ]
+                    self.replace("!!")
+                    self.replace("")
+                    self.replace("")
+                    self.replace("")
+                    callable = false
+                    continue
+                ]
+                self.advance()
+                self.ident()
+                callable = true
+                continue
+            ]
+            if t == "::" [
+                self.advance()
+                self.ident()
+                callable = false
+                continue
+            ]
+            if self.nl_at(0) [
+                end
+            ]
+            !! lambda z etykieta: `forEach each@[ ... ]`
+            if self.kind() == "id" and self.peek_at(1) == "@" and not self.sp_at(1) and self.peek_at(2) == "[" [
+                self.advance()
+                self.advance()
+                self.lambda()
+                callable = false
+                continue
+            ]
+            if t == "(" [
+                self.call_args()
+                callable = true
+                continue
+            ]
+            if t == "[" [
+                if not self.sp_at(0) [
+                    !! indeks: `[` przyklejone do wyrazenia
+                    self.advance()
+                    let saved = self.paren
+                    self.paren = self.paren + 1
+                    while not self.at_end() [
+                        self.expression()
+                        if not self.accept(",") [
+                            break
+                        ]
+                    ]
+                    self.paren = saved
+                    self.expect("]")
+                    callable = false
+                    continue
+                ]
+                if callable and not self.no_trailing [
+                    self.lambda()
+                    callable = false
+                    continue
+                ]
+                end
+            ]
+            if t == "<" and not self.sp_at(0) and self.generic_ahead() [
+                self.type_args()
+                callable = true
+                continue
+            ]
+            if t == "++" or t == "--" [
+                self.advance()
+                callable = false
+                continue
+            ]
+            end
+        ]
+    ]
+
+    !! Zwraca liczbe argumentow.
+    fun call_args(self) -> Int [
+        let count = 0
+        self.expect("(")
+        let saved_paren = self.paren
+        let saved_nt = self.no_trailing
+        self.paren = self.paren + 1
+        self.no_trailing = false
+        while not self.at_end() and self.peek() != ")" [
+            if self.kind() == "id" and self.peek_at(1) == "=" [
+                self.advance()
+                self.advance()
+            ]
+            self.accept("*")
+            self.expression()
+            count = count + 1
+            if not self.accept(",") [
+                break
+            ]
+        ]
+        self.paren = saved_paren
+        self.no_trailing = saved_nt
+        self.expect(")")
+        end count
+    ]
+
+    !! `log(a, b)` -> `println(...)`, `elog` -> `System.err.println(...)`
+    fun print_call(self, target: Str) [
+        let name_at = self.pos
+        self.advance()
+        let open_at = self.pos
+        let count = self.call_args()
+        if count > 1 [
+            self.set(name_at, target)
+            self.set(open_at, "(listOf<Any?>(")
+            self.set(self.pos - 1, ").joinToString(\" \"))")
+        ] else [
+            self.set(name_at, target)
+        ]
+    ]
+
+    !! Czy po `[` stoi lista parametrow lambdy zakonczona `->`.
+    fun lambda_has_params(self) -> Bool [
+        let first = self.peek()
+        if an_in(first, " when if for while return end val var try ") [
+            end false
+        ]
+        let k = 0
+        let depth = 0
+        while self.kind_at(k) != "eof" [
+            let t = self.peek_at(k)
+            if t == "->" and depth == 0 [
+                end true
+            ]
+            if t == "(" or t == "<" [
+                depth = depth + 1
+            ] elif t == ")" or t == ">" [
+                depth = depth - 1
+                if depth < 0 [
+                    end false
+                ]
+            ] elif not (self.kind_at(k) == "id" or t == "," or t == ":" or t == "?" or t == "." or t == "->" or t == "*") [
+                end false
+            ]
+            k = k + 1
+        ]
+        end false
+    ]
+
+    fun lambda(self) [
+        self.replace("{")
+        if self.lambda_has_params() [
+            while not self.at_end() and self.peek() != "->" [
+                if self.accept("(") [
+                    while not self.at_end() and self.peek() != ")" [
+                        self.ident()
+                        if not self.accept(",") [
+                            break
+                        ]
+                    ]
+                    self.expect(")")
+                ] else [
+                    self.ident()
+                ]
+                if self.accept(":") [
+                    self.type_ref()
+                ]
+                if not self.accept(",") [
+                    break
+                ]
+            ]
+            self.expect("->")
+        ]
+        let outer = self.lambda_body
+        self.lambda_body = true
+        self.statements()
+        self.lambda_body = outer
+        self.close("}")
+    ]
+
+    !! Zwraca true, gdy po wyrazeniu moze stac trailing lambda (`nazwa [ ... ]`).
+    fun primary(self) -> Bool [
+        let k = self.kind()
+        let t = self.peek()
+        if k == "num" or k == "str" or k == "chr" [
+            self.advance()
+            end false
+        ]
+        if k == "eof" [
+            self.fail("nieoczekiwany koniec pliku")
+            end false
+        ]
+        if t == "(" [
+            self.advance()
+            let saved_paren = self.paren
+            let saved_nt = self.no_trailing
+            self.paren = self.paren + 1
+            self.no_trailing = false
+            self.expression()
+            self.paren = saved_paren
+            self.no_trailing = saved_nt
+            self.expect(")")
+            end false
+        ]
+        if t == "[" [
+            self.lambda()
+            end false
+        ]
+        if t == "::" [
+            self.advance()
+            self.ident()
+            end false
+        ]
+        if k != "id" [
+            self.fail("nieoczekiwane '" + t + "' w wyrazeniu")
+            end false
+        ]
+        if t == "if" [
+            self.if_expr()
+            end false
+        ]
+        if t == "when" [
+            self.when_expr()
+            end false
+        ]
+        if t == "try" and self.peek_at(1) == "[" [
+            self.try_expr()
+            end false
+        ]
+        let next = self.peek_at(1)
+        if (t == "end" and self.end_is_jump()) or t == "return" or t == "throw" or t == "break" or t == "continue" [
+            self.jump()
+            end false
+        ]
+        if t == "object" and (next == ":" or next == "[") [
+            self.advance()
+            if self.accept(":") [
+                self.supertypes()
+            ]
+            self.class_body()
+            end false
+        ]
+        if (t == "log" or t == "elog") and next == "(" and not self.own_log [
+            let target = "println"
+            if t == "elog" [
+                target = "System.err.println"
+            ]
+            self.print_call(target)
+            end false
+        ]
+        if an_in(t, " await spawn ") and self.kind_at(1) == "id" and not self.nl_at(1) [
+            self.fail("`" + t + "` nie dziala w dialekcie Android - wywolaj funkcje `suspend` wprost, uzyj `scope.launch [ ... ]` / `async [ ... ].await()`")
+            end false
+        ]
+        if (t == "direct" or t == "native" or t == "manual" or t == "region") and (next == "[" or next == "{") [
+            self.fail("`" + t + "` nie jest obslugiwane na Androidzie")
+            end false
+        ]
+        if t == "match" and self.kind_at(1) == "id" and not self.nl_at(1) [
+            self.fail("`match` nie jest obslugiwane na Androidzie - uzyj `when`")
+            end false
+        ]
+        if t == "else" or t == "elif" or t == "catch" or t == "finally" or t == "fun" or t == "class" [
+            self.fail("nieoczekiwane '" + t + "'")
+            end false
+        ]
+        self.advance()
+        if t == "this" or t == "super" [
+            if self.peek() == "@" and not self.sp_at(0) [
+                self.advance()
+                self.ident()
+            ]
+            end false
+        ]
+        end not (t == "true" or t == "false" or t == "null")
+    ]
+
+    !! `end` to `return` tylko tam, gdzie nie da sie go czytac jako nazwy.
+    fun end_is_jump(self) -> Bool [
+        let next = self.peek_at(1)
+        if self.kind_at(1) == "op" [
+            !! `end -1` to return -1; `end - 1` to odejmowanie
+            if (next == "-" or next == "+") and self.sp_at(1) and not self.sp_at(2) [
+                end true
+            ]
+            if an_in(next, " = += -= *= /= %= . ?. ?: == != === !== < > <= >= + - * / % .. ..< ++ -- , ) : ") and not self.nl_at(1) [
+                end false
+            ]
+            if (next == "(" or next == "[") and not self.sp_at(1) [
+                end false
+            ]
+        ]
+        if not self.nl_at(1) and an_in(next, " and or in is as until downTo step to else ") [
+            end false
+        ]
+        !! pozycja operandu w srodku linii: `x = end`, `f(end`, `a + end`, `return end`
+        if not self.nl_at(0) and self.pos > 0 [
+            let prev: Str = self.texts[self.pos - 1].clone()
+            if an_in(prev, " ( , = += -= + - * / % == != < > <= >= and or not .. ..< in until downTo to return throw ") [
+                end false
+            ]
+        ]
+        let bare = self.nl_at(1) or next == "]" or next == ";" or self.kind_at(1) == "eof"
+        if bare and self.declares_end [
+            self.fail("niejednoznaczne `end`: ten plik ma zmienna `end` - napisz `return` (albo `(end)` dla wartosci)")
+        ]
+        end true
+    ]
+
+    fun render(self) -> Str [
+        let parts: List<Str> = []
+        let i = 0
+        while i < self.out.len() [
+            parts.push(self.pres[i].clone())
+            parts.push(self.out[i].clone())
+            i = i + 1
+        ]
+        end str_join(parts, "")
+    ]
+]
+
+!!! Czy plik deklaruje nazwe `end` (val/var, parametr, zmienna petli, parametr lambdy).
+fun an_declares_end(kinds: List<Str>, texts: List<Str>) -> Bool [
+    let i = 1
+    while i + 1 < texts.len() [
+        if texts[i].clone() == "end" [
+            let prev: Str = texts[i - 1].clone()
+            let next: Str = texts[i + 1].clone()
+            if prev == "val" or prev == "var" or prev == "let" or prev == "for" or next == ":" or next == "->" [
+                end true
+            ]
+            if (prev == "[" or prev == "(" or prev == ",") and next == "," [
+                end true
+            ]
+        ]
+        i = i + 1
+    ]
+    end false
+]
+
+!!! Tlumaczy jeden plik `.hcs` (dialekt Android) na Kotlin, zachowujac linie.
+fun android_translate(source: Str) -> AnResult [
+    let t = an_lex(source)
+    if t.error != "" [
+        end AnResult(false, "", t.error.clone(), t.error_line, t.error_col)
+    ]
+    let p = AnParser(t.kinds.clone(), t.texts.clone(), t.texts.clone(), t.pres.clone(), t.nls.clone(), t.sps.clone(), t.lines.clone(), t.cols.clone(), 0, "", 0, 0, 0, false, false, false, false)
+    p.declares_end = an_declares_end(t.kinds.clone(), t.texts.clone())
+    !! wlasna/importowana funkcja `log` wygrywa z `log` -> `println`
+    let q = 1
+    while q < t.texts.len() [
+        if t.texts[q].clone() == "log" or t.texts[q].clone() == "elog" [
+            if t.texts[q - 1].clone() == "fun" or (t.texts[q - 1].clone() == "." and t.texts[q + 1].clone() != "(") [
+                p.own_log = true
+            ]
+        ]
+        q = q + 1
+    ]
+    !! aliasy typow HackerScript - takze w odbiorcach (`fun Str?.x()`) i `Str.format`
+    let a = 0
+    while a < p.texts.len() [
+        let w: Str = p.texts[a].clone()
+        if w == "Str" [
+            p.out[a] = "String"
+        ]
+        if w == "Bool" [
+            p.out[a] = "Boolean"
+        ]
+        a = a + 1
+    ]
+    p.file()
+    if p.failed() [
+        end AnResult(false, "", p.error.clone(), p.error_line, p.error_col)
+    ]
+    !! ogon pliku (ostatnie komentarze) siedzi w `pres` tokenu eof
+    end AnResult(true, p.render(), "", 0, 0)
+]
+
+!!! Wartosci `use <klucz:...>` z poziomu pliku (bez parsowania calosci).
+fun android_uses(source: Str) -> List<Str> [
+    let t = an_lex(source)
+    let out: List<Str> = []
+    let i = 0
+    while i + 5 < t.texts.len() [
+        if t.texts[i].clone() == "use" and t.texts[i + 1].clone() == "<" and t.texts[i + 3].clone() == ":" [
+            out.push(t.texts[i + 2].clone() + ":" + t.texts[i + 4].clone())
+        ]
+        i = i + 1
+    ]
+    end out
+]
