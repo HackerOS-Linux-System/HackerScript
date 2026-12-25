@@ -1,0 +1,50 @@
+get <std:string> import <str_join::str_split::str_contains>
+
+!!! Blok Gradle dopisywany do app/build.gradle.kts.
+fun an_gradle_block() -> Str [
+    let l: List<Str> = [
+        "// >>> hackerscript (zarzadzane przez hackerc - nie edytuj tego bloku)",
+        "// src/main/hcs/**/*.hcs -> wygenerowane *.kt (te same numery linii)",
+        "abstract class HackerScriptTask : org.gradle.api.DefaultTask() {",
+        "    @get:org.gradle.api.tasks.InputDirectory",
+        "    @get:org.gradle.api.tasks.PathSensitive(org.gradle.api.tasks.PathSensitivity.RELATIVE)",
+        "    abstract val sources: org.gradle.api.file.DirectoryProperty",
+        "",
+        "    @get:org.gradle.api.tasks.Input",
+        "    abstract val hackerc: org.gradle.api.provider.Property<String>",
+        "",
+        "    @get:org.gradle.api.tasks.OutputDirectory",
+        "    abstract val output: org.gradle.api.file.DirectoryProperty",
+        "",
+        "    @get:javax.inject.Inject",
+        "    abstract val execOps: org.gradle.process.ExecOperations",
+        "",
+        "    @org.gradle.api.tasks.TaskAction",
+        "    fun translate() {",
+        "        val out = output.get().asFile",
+        "        out.deleteRecursively()",
+        "        out.mkdirs()",
+        "        execOps.exec {",
+        "            commandLine(hackerc.get(), \"android\", sources.get().asFile.absolutePath, \"-o\", out.absolutePath)",
+        "        }",
+        "    }",
+        "}",
+        "",
+        "androidComponents {",
+        "    onVariants { variant ->",
+        "        val taskName = \"hackerscript\" + variant.name.replaceFirstChar { it.uppercase() }",
+        "        val translate = tasks.register<HackerScriptTask>(taskName) {",
+        "            sources.set(layout.projectDirectory.dir(\"src/main/hcs\"))",
+        "            hackerc.set(",
+        "                providers.gradleProperty(\"hackerc\")",
+        "                    .orElse(providers.environmentVariable(\"HACKERC\"))",
+        "                    .orElse(\"hackerc\")",
+        "            )",
+        "        }",
+        "        variant.sources.java!!.addGeneratedSourceDirectory(translate, HackerScriptTask::output)",
+        "    }",
+        "}",
+        "// <<< hackerscript"
+    ]
+    end str_join(l, "\n") + "\n"
+]
