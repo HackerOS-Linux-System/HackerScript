@@ -1,0 +1,279 @@
+get <std:string> import <str_contains::str_join>
+
+struct AnToks [
+    kinds: List<Str>,
+    texts: List<Str>,
+    pres: List<Str>,
+    nls: List<Bool>,
+    sps: List<Bool>,
+    lines: List<Int>,
+    cols: List<Int>,
+    error: Str,
+    error_line: Int,
+    error_col: Int
+]
+
+fun an_is_digit(c: Str) -> Bool [
+    end str_contains("0123456789", c)
+]
+
+fun an_is_alpha(c: Str) -> Bool [
+    if str_contains("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_", c) [
+        end true
+    ]
+    !! litery spoza ASCII (np. polskie) sa dozwolone w identyfikatorach
+    end c > "~"
+]
+
+fun an_is_ident_char(c: Str) -> Bool [
+    end an_is_alpha(c.clone()) or an_is_digit(c)
+]
+
+fun an_at(src: Str, i: Int, n: Int) -> Str [
+    if i < n [
+        end src.char_at(i)
+    ]
+    end ""
+]
+
+!!! Koniec napisu zaczynajacego sie w `i` (indeks ZA cudzyslowem) albo -1.
+!!! Obsluguje `\x`, `${ ... }` (z zagniezdzonymi napisami) i `"""..."""`.
+fun an_string_end(src: Str, i: Int, n: Int) -> Int [
+    if an_at(src.clone(), i + 1, n) == "\"" and an_at(src.clone(), i + 2, n) == "\"" [
+        let r = i + 3
+        while r + 2 < n [
+            if src.char_at(r) == "\"" and src.char_at(r + 1) == "\"" and src.char_at(r + 2) == "\"" [
+                let e = r + 3
+                while an_at(src.clone(), e, n) == "\"" [
+                    e = e + 1
+                ]
+                end e
+            ]
+            r = r + 1
+        ]
+        end -1
+    ]
+    let j = i + 1
+    let depth = 0
+    while j < n [
+        let c = src.char_at(j)
+        if c == "\\" [
+            j = j + 2
+            continue
+        ]
+        if depth == 0 [
+            if c == "\"" [
+                end j + 1
+            ]
+            if c == "\n" [
+                end -1
+            ]
+            if c == "$" and an_at(src.clone(), j + 1, n) == "{" [
+                depth = 1
+                j = j + 2
+                continue
+            ]
+        ] else [
+            if c == "{" [
+                depth = depth + 1
+            ]
+            if c == "}" [
+                depth = depth - 1
+            ]
+            if c == "\"" [
+                let k = an_string_end(src.clone(), j, n)
+                if k < 0 [
+                    end -1
+                ]
+                j = k
+                continue
+            ]
+        ]
+        j = j + 1
+    ]
+    end -1
+]
+
+fun an_op_at(src: Str, i: Int, n: Int) -> Str [
+    let a = an_at(src.clone(), i, n)
+    let b = an_at(src.clone(), i + 1, n)
+    let c = an_at(src.clone(), i + 2, n)
+    let three = str_join([a.clone(), b.clone(), c], "")
+    if three == "===" or three == "!==" or three == "..<" [
+        end three
+    ]
+    let two = str_join([a.clone(), b], "")
+    let twos: List<Str> = ["?.", "?:", "::", "..", "->", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "%=", "++", "--", "&&", "||"]
+    let k = 0
+    while k < twos.len() [
+        if twos[k].clone() == two [
+            end two
+        ]
+        k = k + 1
+    ]
+    if str_contains("+-*/%=<>!?.,:;@()[]{}|&", a.clone()) [
+        end a
+    ]
+    end ""
+]
+
+fun an_lex(source: Str) -> AnToks [
+    let t = AnToks([], [], [], [], [], [], [], "", 0, 0)
+    !! `len()` liczy bajty, a `char_at`/`slice` znaki - bez tej korekty polskie
+    !! litery w komentarzu/napisie dawaly puste tokeny na koncu pliku
+    let n = source.len()
+    while n > 0 and source.char_at(n - 1) == "" [
+        n = n - 1
+    ]
+    let i = 0
+    let line = 1
+    let line_start = 0
+    let pre = ""
+    let nl = false
+    let sp = false
+    while i < n [
+        let c = source.char_at(i)
+        if c == " " or c == "\t" or c == "\r" [
+            pre = pre + c
+            sp = true
+            i = i + 1
+            continue
+        ]
+        if c == "\n" [
+            pre = pre + c
+            sp = true
+            nl = true
+            i = i + 1
+            line = line + 1
+            line_start = i
+            continue
+        ]
+        if c == "!" and an_at(source.clone(), i + 1, n) == "!" [
+            !! `x!!` przyklejone do wyrazenia to prawie na pewno operator Kotlina - bez
+            !! tego bledu reszta linii zniknelaby po cichu jako komentarz.
+            if not sp and t.texts.len() > 0 [
+                let last: Str = t.texts[t.texts.len() - 1].clone()
+                let lk: Str = t.kinds[t.kinds.len() - 1].clone()
+                if lk == "id" or last == ")" or last == "]" [
+                    t.error = "`!!` to komentarz w HackerScript - zamiast operatora Kotlina `x!!` napisz `x.unwrap()`"
+                    t.error_line = line
+                    t.error_col = i - line_start + 1
+                    end t
+                ]
+            ]
+            while i < n and source.char_at(i) == "!" [
+                i = i + 1
+            ]
+            let j = i
+            while j < n and source.char_at(j) != "\n" [
+                j = j + 1
+            ]
+            pre = pre + "//" + source.slice(i, j)
+            sp = true
+            i = j
+            continue
+        ]
+        let col = i - line_start + 1
+        let kind = ""
+        let j = i
+        if an_is_alpha(c.clone()) [
+            kind = "id"
+            while j < n and an_is_ident_char(source.char_at(j)) [
+                j = j + 1
+            ]
+        ] elif c == "`" [
+            kind = "id"
+            j = i + 1
+            while j < n and source.char_at(j) != "`" and source.char_at(j) != "\n" [
+                j = j + 1
+            ]
+            j = j + 1
+        ] elif an_is_digit(c.clone()) [
+            kind = "num"
+            while j < n and an_is_ident_char(source.char_at(j)) [
+                j = j + 1
+                !! wykladnik ze znakiem: 1e-3
+                let prev = source.char_at(j - 1)
+                if (prev == "e" or prev == "E") and (an_at(source.clone(), j, n) == "+" or an_at(source.clone(), j, n) == "-") and not str_contains(source.slice(i, j), "x") [
+                    j = j + 1
+                ]
+            ]
+            if an_at(source.clone(), j, n) == "." and an_is_digit(an_at(source.clone(), j + 1, n)) [
+                j = j + 1
+                while j < n and an_is_ident_char(source.char_at(j)) [
+                    j = j + 1
+                    let prev2 = source.char_at(j - 1)
+                    if (prev2 == "e" or prev2 == "E") and (an_at(source.clone(), j, n) == "+" or an_at(source.clone(), j, n) == "-") [
+                        j = j + 1
+                    ]
+                ]
+            ]
+        ] elif c == "\"" [
+            kind = "str"
+            j = an_string_end(source.clone(), i, n)
+            if j < 0 [
+                t.error = "niezamkniety napis"
+                t.error_line = line
+                t.error_col = col
+                end t
+            ]
+        ] elif c == "'" [
+            kind = "chr"
+            j = i + 1
+            while j < n and source.char_at(j) != "'" and source.char_at(j) != "\n" [
+                if source.char_at(j) == "\\" [
+                    j = j + 1
+                ]
+                j = j + 1
+            ]
+            if an_at(source.clone(), j, n) != "'" [
+                t.error = "niezamkniety literal znakowy"
+                t.error_line = line
+                t.error_col = col
+                end t
+            ]
+            j = j + 1
+        ] else [
+            kind = "op"
+            let op = an_op_at(source.clone(), i, n)
+            if op == "" [
+                t.error = "nieoczekiwany znak '" + c + "'"
+                t.error_line = line
+                t.error_col = col
+                end t
+            ]
+            j = i + op.len()
+        ]
+        let text = source.slice(i, j)
+        t.kinds.push(kind)
+        t.texts.push(text.clone())
+        t.pres.push(pre.clone())
+        t.nls.push(nl)
+        t.sps.push(sp)
+        t.lines.push(line)
+        t.cols.push(col)
+        !! napisy `"""` moga obejmowac wiele linii
+        if kind == "str" [
+            let q = i
+            while q < j [
+                if source.char_at(q) == "\n" [
+                    line = line + 1
+                    line_start = q + 1
+                ]
+                q = q + 1
+            ]
+        ]
+        pre = ""
+        nl = false
+        sp = false
+        i = j
+    ]
+    t.kinds.push("eof")
+    t.texts.push("")
+    t.pres.push(pre)
+    t.nls.push(true)
+    t.sps.push(true)
+    t.lines.push(line)
+    t.cols.push(i - line_start + 1)
+    end t
+]
