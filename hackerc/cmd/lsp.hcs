@@ -7,6 +7,7 @@ include <lsp_features>
 include <formatter>
 include <semcheck>
 include <project>
+include <android>
 get <std:json> import <JsonValue::JsonEntry::json_parse::json_escape_string>
 get <std:string> import <str_starts_with::str_trim::str_join::str_to_int::str_split>
 
@@ -236,6 +237,20 @@ fun lsp_uri_to_path(uri: Str) -> Str [
     end uri
 ]
 
+fun lsp_publish_android(uri: Str, source: Str) [
+    let diags: List<Diagnostic> = []
+    let de = android_directive_error(android_uses(source.clone()))
+    if de != "" [
+        diags.push(Diagnostic("error", "E0300", de, 1, 1, 1, ""))
+    ]
+    let r = android_translate(source)
+    if not r.ok [
+        diags.push(Diagnostic("error", "E0301", r.message.clone(), r.line, r.col, 1, ""))
+    ]
+    let params = "{\"uri\":" + json_escape_string(uri) + ",\"diagnostics\":" + lsp_diagnostics_array_json(diags) + "}"
+    lsp_send("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":" + params + "}")
+]
+
 !!! Liczy diagnostyki DLA TEKSTU W PAMIECI (nie dla tego, co jest na
 !!! dysku - kluczowe: edytor wysyla niezapisane zmiany, `hackerc lsp`
 !!! NIGDY nie czyta pliku z dysku samodzielnie, patrz "ZNANE
@@ -244,6 +259,11 @@ fun lsp_uri_to_path(uri: Str) -> Str [
 !!! nie odpowiada).
 fun lsp_check_and_publish(uri: Str, source: Str) [
     let path = lsp_uri_to_path(uri.clone())
+    !! dialekt Android: tylko skladnia i dyrektywy (typy i API z JAR/AAR sprawdza kotlinc)
+    if is_android_source(path.clone(), source.clone()) [
+        lsp_publish_android(uri, source)
+        end
+    ]
     let parse_result_lsp = lsp_parse_with_direct_checked(source, path)
     !!! NAPRAWA (ta runda) - bledy PARSERA teraz DOLACZANE do
     !!! diagnostyk publikowanych do edytora (wczesniej: `parse()`
