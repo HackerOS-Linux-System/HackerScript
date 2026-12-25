@@ -47,6 +47,11 @@ PID/IPC/UTS, osobny `/proc`, RO dla wszystkich montowań, seccomp także dla `bw
 
 ## Backendy i FFI
 
+* [niezweryfikowane] Android (`docs/ANDROID.md`): zbudowanie prawdziwego APK przez AGP i kompilatorem Compose.
+  Sprawdzono tłumaczenie + `kotlinc` z zaślepkami API.
+* [brak] Android: `hackerc fmt`, hover/definition w LSP dla dialektu, pozycje błędów wewnątrz `${...}`,
+  typy z JAR/AAR (sprawdza je dopiero `kotlinc`), anonimowe `fun`, `where`, lambdy w adnotacjach.
+
 * [częściowe] Kotlin: od 0.7 `enum` i `impl` (zweryfikowane `kotlinc`); brak: `trait`, funkcji asocjowanych, `?`/`Result`, `native`.
 * [częściowe] JavaScript: `native` tylko jako instrukcja, `Int` = liczba zmiennoprzecinkowa.
 * [niezweryfikowane] Go: moduły zewnętrzne nigdy nie uruchomione; bloki bez parametrów i wyników.
