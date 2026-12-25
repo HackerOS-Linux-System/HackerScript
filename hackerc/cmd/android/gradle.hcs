@@ -1,0 +1,386 @@
+include <block>
+include <../ui_backend>
+get <std:io> import <file_readable>
+get <std:fs> import <create_dir_ok>
+get <std:string> import <str_join::str_split::str_contains::str_trim::str_starts_with>
+get <std:path> import <path_join>
+get <std:env> import <env_var_or>
+get <std:process> import <run_capture>
+get <std:term> import <c_red>
+
+fun ag_read(path: Str) -> Str [
+    match read_file(path) [
+        Ok(s) -> [
+            end s
+        ]
+        Err(_e) -> [
+            end ""
+        ]
+    ]
+]
+
+fun ag_write(path: Str, text: Str) -> Bool [
+    match write_file(path.clone(), text) [
+        Ok(_w) -> [
+            end true
+        ]
+        Err(e) -> [
+            elog(c_red("hackerc:") + " " + path + ": " + e)
+            end false
+        ]
+    ]
+]
+
+fun ag_fail(msg: Str) [
+    elog(c_red("hackerc android:") + " " + msg)
+]
+
+!!! Wpisy `-> klucz => wartosc` z sekcji `[nazwa]` pliku .hk, jako "klucz=wartosc".
+fun ag_hk_section(text: Str, name: Str) -> List<Str> [
+    let out: List<Str> = []
+    let lines = str_split(text, "\n")
+    let inside = false
+    let i = 0
+    while i < lines.len() [
+        let l = str_trim(lines[i].clone())
+        if str_starts_with(l.clone(), "[") [
+            inside = l == "[" + name + "]"
+        ] elif inside and str_starts_with(l.clone(), "->") [
+            let kv = str_split(l, "=>")
+            if kv.len() == 2 [
+                let k = str_trim(str_join(str_split(kv[0].clone(), "->"), ""))
+                let v = str_trim(str_split(kv[1].clone(), ";;")[0].clone())
+                out.push(k + "=" + v)
+            ]
+        ]
+        i = i + 1
+    ]
+    end out
+]
+
+fun ag_get(entries: List<Str>, key: Str, def: Str) -> Str [
+    let i = 0
+    while i < entries.len() [
+        let kv = str_split(entries[i].clone(), "=")
+        if kv[0].clone() == key [
+            end kv[1].clone()
+        ]
+        i = i + 1
+    ]
+    end def
+]
+
+!!! Wartosc trafia do kodu Kotlina - odrzucamy znaki, ktore moglyby z niego wyjsc.
+fun ag_safe(v: Str) -> Bool [
+    end not (str_contains(v.clone(), "\"") or str_contains(v.clone(), "\\") or str_contains(v.clone(), "$"))
+]
+
+fun ag_marker() -> Str [
+    end "// Wygenerowane przez hackerc z Bit.hk - nie edytuj"
+]
+
+fun ag_owned(path: Str) -> Bool [
+    if not file_readable(path.clone()) [
+        end true
+    ]
+    end str_starts_with(ag_read(path), ag_marker())
+]
+
+fun ag_dependency(key: Str, value: Str) -> Str [
+    let conf = "implementation"
+    let v = value.clone()
+    if str_starts_with(v.clone(), "debug:") [
+        conf = "debugImplementation"
+        v = str_join(str_split(v.clone(), "debug:"), "")
+    ]
+    if str_starts_with(v.clone(), "platform:") [
+        v = str_join(str_split(v.clone(), "platform:"), "")
+        end "    " + conf + "(platform(\"" + v + "\"))\n"
+    ]
+    end "    " + conf + "(\"" + v + "\")\n"
+]
+
+!!! Generuje caly projekt Gradle z Bit.hk (tylko pliki z naszym naglowkiem).
+fun ag_generate(root: Str) -> Int [
+    let hk = ag_read(path_join(root.clone(), "Bit.hk"))
+    let cfg = ag_hk_section(hk.clone(), "android")
+    let pkg = ag_hk_section(hk.clone(), "package")
+    let app_id = ag_get(cfg.clone(), "application-id", "")
+    if app_id == "" [
+        ag_fail("Bit.hk: brak `-> application-id => ...` w sekcji [android]")
+        end 1
+    ]
+    let deps = ag_hk_section(hk.clone(), "android-dependencies")
+    let all = cfg.clone()
+    let d = 0
+    while d < deps.len() [
+        all.push(deps[d].clone())
+        d = d + 1
+    ]
+    let a = 0
+    while a < all.len() [
+        if not ag_safe(all[a].clone()) [
+            ag_fail("Bit.hk: niedozwolony znak w `" + all[a].clone() + "`")
+            end 1
+        ]
+        a = a + 1
+    ]
+    let name = ag_get(pkg.clone(), "name", "app")
+    let version = ag_get(pkg.clone(), "version", "0.1.0")
+    let agp = ag_get(cfg.clone(), "agp", "8.7.3")
+    let kotlin = ag_get(cfg.clone(), "kotlin", "2.0.21")
+    let compile = ag_get(cfg.clone(), "compile-sdk", "35")
+    let target = ag_get(cfg.clone(), "target-sdk", compile.clone())
+    let min = ag_get(cfg.clone(), "min-sdk", "26")
+    let code = ag_get(cfg.clone(), "version-code", "1")
+    let compose = ag_get(cfg.clone(), "compose", "true")
+
+    let paths: List<Str> = ["settings.gradle.kts", "build.gradle.kts", "gradle.properties", "app/build.gradle.kts"]
+    let k = 0
+    while k < paths.len() [
+        let p = path_join(root.clone(), paths[k].clone())
+        if not ag_owned(p.clone()) and paths[k].clone() != "gradle.properties" [
+            ag_fail(p + " nie jest wygenerowany przez hackerc - usun go albo usun sekcje [android] z Bit.hk")
+            end 1
+        ]
+        k = k + 1
+    ]
+    let made = create_dir_ok(path_join(root.clone(), "app"))
+
+    let settings = ag_marker() + "\npluginManagement {\n    repositories {\n        google()\n        mavenCentral()\n        gradlePluginPortal()\n    }\n}\ndependencyResolutionManagement {\n    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)\n    repositories {\n        google()\n        mavenCentral()\n    }\n}\nrootProject.name = \"" + name + "\"\ninclude(\":app\")\n"
+    let top = ag_marker() + "\nplugins {\n    id(\"com.android.application\") version \"" + agp + "\" apply false\n    id(\"org.jetbrains.kotlin.android\") version \"" + kotlin + "\" apply false\n    id(\"org.jetbrains.kotlin.plugin.compose\") version \"" + kotlin + "\" apply false\n}\n"
+    let app = ag_marker() + "\nplugins {\n    id(\"com.android.application\")\n    id(\"org.jetbrains.kotlin.android\")\n"
+    if compose == "true" [
+        app = app + "    id(\"org.jetbrains.kotlin.plugin.compose\")\n"
+    ]
+    app = app + "}\n\nandroid {\n    namespace = \"" + app_id + "\"\n    compileSdk = " + compile + "\n    defaultConfig {\n        applicationId = \"" + app_id + "\"\n        minSdk = " + min + "\n        targetSdk = " + target + "\n        versionCode = " + code + "\n        versionName = \"" + version + "\"\n    }\n    compileOptions {\n        sourceCompatibility = JavaVersion.VERSION_17\n        targetCompatibility = JavaVersion.VERSION_17\n    }\n    kotlinOptions { jvmTarget = \"17\" }\n    buildFeatures { compose = " + compose + " }\n}\n\ndependencies {\n"
+    let j = 0
+    while j < deps.len() [
+        let kv = str_split(deps[j].clone(), "=")
+        app = app + ag_dependency(kv[0].clone(), kv[1].clone())
+        j = j + 1
+    ]
+    app = app + "}\n" + an_gradle_block()
+
+    let props = path_join(root.clone(), "gradle.properties")
+    if not file_readable(props.clone()) [
+        if not ag_write(props, "android.useAndroidX=true\norg.gradle.jvmargs=-Xmx2g\n") [
+            end 1
+        ]
+    ]
+    if not ag_write(path_join(root.clone(), "settings.gradle.kts"), settings) or not ag_write(path_join(root.clone(), "build.gradle.kts"), top) or not ag_write(path_join(root.clone(), "app/build.gradle.kts"), app) [
+        end 1
+    ]
+    end 0
+]
+
+!!! Istniejacy projekt: dopisuje / odswieza blok w app/build.gradle.kts.
+fun ag_patch(root: Str) -> Int [
+    let path = path_join(root.clone(), "app/build.gradle.kts")
+    if not file_readable(path.clone()) [
+        ag_fail("brak " + path + " (obslugiwany jest modul `app` z Kotlin DSL)")
+        end 1
+    ]
+    let text = ag_read(path.clone())
+    let block = an_gradle_block()
+    let start = "// >>> hackerscript"
+    let stop = "// <<< hackerscript"
+    let next = text.clone()
+    if str_contains(text.clone(), start.clone()) [
+        let a = str_split(text.clone(), "\n" + start)
+        let b = str_split(text.clone(), stop.clone() + "\n")
+        if a.len() != 2 or b.len() != 2 [
+            ag_fail(path + ": uszkodzone znaczniki bloku hackerscript")
+            end 1
+        ]
+        next = str_join([a[0].clone(), "\n", block.clone(), b[1].clone()], "")
+    ] elif str_contains(text.clone(), "HackerScriptTask") [
+        end 0
+    ] else [
+        next = text.clone() + block
+    ]
+    if next != text [
+        if not ag_write(path.clone(), next) [
+            end 1
+        ]
+        log(ui_ok_tag("hackerc android:") + " zaktualizowano " + path)
+    ]
+    end 0
+]
+
+!!! Konfiguracja Gradle dla katalogu projektu.
+fun android_setup(root: Str) -> Int [
+    let hk = path_join(root.clone(), "Bit.hk")
+    let settings = path_join(root.clone(), "settings.gradle.kts")
+    let has_android = file_readable(hk.clone()) and ag_hk_section(ag_read(hk), "android").len() > 0
+    if has_android and ag_owned(settings.clone()) [
+        end ag_generate(root)
+    ]
+    if file_readable(settings) [
+        end ag_patch(root)
+    ]
+    ag_fail(root + ": brak settings.gradle.kts i sekcji [android] w Bit.hk (nowy projekt: `hackerc android init <katalog>`)")
+    end 1
+]
+
+fun ag_run_ok(program: Str, args: List<Str>) -> Bool [
+    match run_capture(program.clone(), args) [
+        Ok(res) -> [
+            if res.code != 0 [
+                elog(res.stderr.clone())
+            ]
+            end res.code == 0
+        ]
+        Err(e) -> [
+            ag_fail("nie mozna uruchomic " + program + ": " + e)
+            end false
+        ]
+    ]
+]
+
+fun ag_output(program: Str, args: List<Str>) -> Str [
+    match run_capture(program, args) [
+        Ok(res) -> [
+            if res.code == 0 [
+                end str_trim(res.stdout.clone())
+            ]
+        ]
+        Err(_e) -> [
+        ]
+    ]
+    end ""
+]
+
+fun ag_wanted_version(root: Str) -> Str [
+    let v = ag_get(ag_hk_section(ag_read(path_join(root.clone(), "Bit.hk")), "android"), "gradle", "")
+    if v != "" [
+        end v
+    ]
+    end "8.11.1"
+]
+
+!!! Pobiera Gradle do cache i sprawdza SHA-256. Zwraca sciezke do `gradle` albo "".
+fun ag_download_gradle(version: Str) -> Str [
+    let cache = env_var_or("HACKERC_CACHE", "")
+    if cache == "" [
+        cache = env_var_or("HOME", ".") + "/.cache/hackerc"
+    ]
+    let bin = cache + "/gradle-" + version + "/bin/gradle"
+    if file_readable(bin.clone()) [
+        end bin
+    ]
+    let made = create_dir_ok(cache.clone())
+    let file = "gradle-" + version + "-bin.zip"
+    let zip = cache + "/" + file
+    let mirrors: List<Str> = ["https://services.gradle.org/distributions/", "https://github.com/gradle/gradle-distributions/releases/download/v" + version + "/"]
+    let custom = env_var_or("HACKERC_GRADLE_URL", "")
+    if custom != "" [
+        mirrors = [custom + "/"]
+    ]
+    let got = ""
+    let i = 0
+    while i < mirrors.len() and got == "" [
+        let base: Str = mirrors[i].clone()
+        log(ui_ok_tag("hackerc android:") + " pobieranie Gradle " + version + " z " + base)
+        let url = str_join([base.clone(), file.clone()], "")
+        if ag_run_ok("curl", ["-fsSL", "--connect-timeout", "20", "-o", zip.clone(), url]) [
+            got = base
+        ]
+        i = i + 1
+    ]
+    if got == "" [
+        ag_fail("nie udalo sie pobrac Gradle " + version + " (ustaw HACKERC_GRADLE na wlasny `gradle`)")
+        end ""
+    ]
+    let want = ""
+    if version == "8.11.1" [
+        want = "f397b287023acdba1e9f6fc5ea72d22dd63669d59ed4a289a29b1a76eee151c6"
+    ] else [
+        let sha_url = str_join(["https://services.gradle.org/distributions/", file.clone(), ".sha256"], "")
+        want = ag_output("curl", ["-fsSL", sha_url])
+    ]
+    let sum = ag_output("sha256sum", [zip.clone()])
+    if want == "" or not str_starts_with(sum, want.clone()) [
+        ag_fail("suma SHA-256 " + zip + " nie zgadza sie lub jest niedostepna - nie uzywam pliku")
+        end ""
+    ]
+    if not ag_run_ok("unzip", ["-q", "-o", zip.clone(), "-d", cache.clone()]) [
+        end ""
+    ]
+    let gone = ag_run_ok("rm", ["-f", zip])
+    end bin
+]
+
+!!! Program + argumenty startowe Gradle; pusta lista = blad.
+fun ag_gradle_command(root: Str) -> List<Str> [
+    let over = env_var_or("HACKERC_GRADLE", "")
+    if over != "" [
+        end [over]
+    ]
+    !! wrapper dziala tylko razem z jar; `sh` - bo zip/Windows gubi bit wykonywalnosci
+    let wrapper = path_join(root.clone(), "gradlew")
+    if file_readable(wrapper.clone()) and file_readable(path_join(root.clone(), "gradle/wrapper/gradle-wrapper.properties")) and ag_run_ok("test", ["-f", path_join(root.clone(), "gradle/wrapper/gradle-wrapper.jar")]) [
+        end ["sh", wrapper]
+    ]
+    let bin = ag_download_gradle(ag_wanted_version(root))
+    if bin == "" [
+        end []
+    ]
+    end [bin]
+]
+
+!!! Android SDK: local.properties albo ANDROID_HOME / ANDROID_SDK_ROOT / ~/Android/Sdk.
+fun ag_check_sdk(root: Str) -> Bool [
+    let local = path_join(root.clone(), "local.properties")
+    if str_contains(ag_read(local.clone()), "sdk.dir") [
+        end true
+    ]
+    let guesses: List<Str> = [env_var_or("ANDROID_HOME", ""), env_var_or("ANDROID_SDK_ROOT", ""), env_var_or("HOME", "") + "/Android/Sdk"]
+    let i = 0
+    while i < guesses.len() [
+        let g: Str = guesses[i].clone()
+        if g != "" and ag_run_ok("test", ["-d", g.clone() + "/platforms"]) [
+            let old = ag_read(local.clone())
+            end ag_write(local.clone(), old + "sdk.dir=" + g + "\n")
+        ]
+        i = i + 1
+    ]
+    ag_fail("nie znaleziono Android SDK. Zainstaluj (Android Studio albo cmdline-tools), zaakceptuj licencje (`sdkmanager --licenses`) i ustaw ANDROID_HOME")
+    end false
+]
+
+!!! `hackerc android init <katalog>` - nowy projekt (Bit.hk + manifest + MainActivity.hcs).
+fun android_init(dir: Str) -> Int [
+    if file_readable(path_join(dir.clone(), "Bit.hk")) [
+        ag_fail(dir + "/Bit.hk juz istnieje - nic nie nadpisuje")
+        end 1
+    ]
+    let parts = str_split(dir.clone(), "/")
+    let name: Str = parts[parts.len() - 1].clone()
+    let clean = ""
+    let k = 0
+    while k < name.len() [
+        let ch = name.char_at(k)
+        if str_contains("abcdefghijklmnopqrstuvwxyz0123456789", ch.clone()) [
+            clean = clean + ch
+        ]
+        k = k + 1
+    ]
+    if clean == "" [
+        clean = "app"
+    ]
+    let id = "org.example.app" + clean
+    let src = path_join(dir.clone(), "app/src/main/hcs")
+    let made = create_dir_ok(src.clone())
+    let hk = "[package]\n-> name => " + clean + "\n-> version => 0.1.0\n-> lang => hs\n\n[android]\n-> application-id => " + id + "\n-> min-sdk => 26\n-> compile-sdk => 35\n-> version-code => 1\n-> gradle => 8.11.1\n-> agp => 8.7.3\n-> kotlin => 2.0.21\n-> compose => true\n\n[android-dependencies]\n-> compose-bom => platform:androidx.compose:compose-bom:2024.12.01\n-> material3 => androidx.compose.material3:material3\n-> activity => androidx.activity:activity-compose:1.9.3\n"
+    let manifest = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n    <application android:label=\"" + clean + "\" android:theme=\"@android:style/Theme.Material.NoActionBar\">\n        <activity android:name=\".MainActivity\" android:exported=\"true\">\n            <intent-filter>\n                <action android:name=\"android.intent.action.MAIN\" />\n                <category android:name=\"android.intent.category.LAUNCHER\" />\n            </intent-filter>\n        </activity>\n    </application>\n</manifest>\n"
+    let main_src = "use <os:android>\nuse <lang:kotlin>\n\npackage " + id + "\n\nimport android.os.Bundle\nimport androidx.activity.ComponentActivity\nimport androidx.activity.compose.setContent\nimport androidx.compose.material3.Text\n\nclass MainActivity : ComponentActivity() [\n    override fun onCreate(savedInstanceState: Bundle?) [\n        super.onCreate(savedInstanceState)\n        setContent [\n            Text(\"Hello from HackerScript\")\n        ]\n    ]\n]\n"
+    if not ag_write(path_join(dir.clone(), "Bit.hk"), hk) or not ag_write(path_join(dir.clone(), "app/src/main/AndroidManifest.xml"), manifest) or not ag_write(path_join(src, "MainActivity.hcs"), main_src) [
+        end 1
+    ]
+    if android_setup(dir.clone()) != 0 [
+        end 1
+    ]
+    log(ui_ok_tag("hackerc android:") + " nowy projekt w " + dir + " - buduj: hackerc build " + dir + "/app/src/main/hcs/MainActivity.hcs")
+    end 0
+]
