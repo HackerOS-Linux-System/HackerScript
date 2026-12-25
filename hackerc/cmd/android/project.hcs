@@ -1,7 +1,7 @@
-include <android_backend>
-include <android_import>
-include <android_gradle>
-include <ui_backend>
+include <backend>
+include <import>
+include <gradle>
+include <../ui_backend>
 get <std:io> import <file_readable>
 get <std:fs> import <create_dir_ok::list_dir_full_paths>
 get <std:string> import <str_ends_with::str_contains::str_split::str_join>
