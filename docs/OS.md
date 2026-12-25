@@ -38,6 +38,11 @@ deklaruje wtedy, że wspiera **wszystkie** wymienione systemy.
 
 (`arc:armv7` + android → `armv7-linux-androideabi`.)
 
+## Android
+
+`use <os:android>` wymaga `use <lang:kotlin>` i zmienia cały tor kompilacji: Kotlin + Gradle zamiast crate'a Rust
+(opis powyżej o guardzie i `target` dotyczy wtedy innych systemów). Patrz `docs/ANDROID.md`.
+
 ## Ograniczenia
 
 * Deklaracja jest **na poziomie projektu** — brak warunkowej kompilacji pojedynczych plików.
