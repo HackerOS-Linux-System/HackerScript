@@ -15,7 +15,9 @@ include <lsp>
 include <kotlin_backend>
 include <javascript_backend>
 include <website_build>
-get <std:io> import <file_readable>
+include <android>
+include <windows>
+get <std:io> import <file_readable::read_file_or>
 get <std:fs> import <create_dir_ok>
 get <std:string> import <str_ends_with::str_join::str_replace>
 get <std:term> import <c_bold_green::c_bold_red::c_bold_cyan::c_bold_yellow::c_red::c_gray::print_progress_line>
@@ -104,6 +106,9 @@ fun print_diagnostics(source: Str, filename: Str, diags: List<Diagnostic>, only_
 !!! `hackerc check <plik>` - tylko diagnostyka (typecheck), bez
 !!! zapisu. Zwraca kod wyjscia (0 = sukces). Parytet z `cmd_check`.
 fun cmd_check(src_path: Str) -> Int [
+    if android_file_is(src_path.clone()) [
+        end android_check_file(src_path)
+    ]
     if not file_readable(src_path.clone()) [
         elog(c_red("hackerc:") + " nie znaleziono pliku " + src_path)
         end 1
@@ -139,12 +144,25 @@ fun cmd_check(src_path: Str) -> Int [
 !!! ROZBUDOWA 0.5 - `hackerc kotlin <plik.hcs> [-o Main.kt]`: backend Kotlina
 !!! (`use <lang:kotlin>`, eksperymentalny - patrz kotlin_backend.hcs).
 fun cmd_kotlin(src_path: Str, out_path: Str) -> Int [
+    if android_file_is(src_path.clone()) [
+        end cmd_android(src_path, out_path, true)
+    ]
     if not file_readable(src_path.clone()) [
         elog(c_red("hackerc:") + " nie znaleziono pliku " + src_path)
         end 1
     ]
     match read_file(src_path.clone()) [
         Ok(source) -> [
+            !! stary parser po cichu gubil `@` / `#[...]` - lepiej odmowic
+            let toks = an_lex(source.clone())
+            let ti = 0
+            while ti < toks.texts.len() [
+                if toks.texts[ti].clone() == "@" [
+                    elog(c_red("hackerc kotlin:") + " " + src_path + ":" + toks.lines[ti].to_string() + ": adnotacje `@` wymagaja dialektu Android (`use <os:android>` + `use <lang:kotlin>`)")
+                    end 1
+                ]
+                ti = ti + 1
+            ]
             let parse_result = parse_with_direct_checked(source.clone(), src_path.clone())
             if parse_result.errors.len() > 0 [
                 log(render_many(source, src_path.clone(), parse_result.errors.clone()))
@@ -771,6 +789,9 @@ fun cmd_site(srcs: List<Str>, out_path: Str, opts: SiteOpts) -> Int [
 ]
 
 fun cmd_lint(src_path: Str) -> Int [
+    if android_file_is(src_path.clone()) [
+        end android_check_file(src_path)
+    ]
     if not file_readable(src_path.clone()) [
         elog(c_red("hackerc:") + " nie znaleziono pliku " + src_path)
         end 1
@@ -1253,6 +1274,10 @@ fun default_build_out_dir(src: Str) -> Str [
 !!! `dest_path == ""` -> zapisz w miejscu (parytet z `dest = src_path`
 !!! gdy `args.output` brak).
 fun cmd_fmt(src_path: Str, dest_path: Str, check_only: Bool) -> Int [
+    if android_file_is(src_path.clone()) [
+        elog(c_red("hackerc fmt:") + " formatowanie dialektu Android nie jest jeszcze obslugiwane (plik bez zmian)")
+        end 1
+    ]
     if not file_readable(src_path.clone()) [
         elog(c_red("hackerc:") + " nie znaleziono pliku " + src_path)
         end 1
@@ -1363,6 +1388,7 @@ fun print_usage() [
     usage_sub("hlib inspect <plik.hlib>")
     usage_sub("hlib verify <plik.hlib> [--pubkey HEX]")
     usage_sub("hlib keygen [-o klucz.key]")
+    usage_cmd("android", "hackerc android [init|setup|import] <plik|katalog> [-o wyjscie] - dialekt Android -> Kotlin (use <os:android> + use <lang:kotlin>), docs/ANDROID.md")
     usage_cmd("js", "hackerc js <plik.hcs> [-o wynik.js] - JavaScript (use <lang:javascript>)")
     usage_cmd("website", "hackerc website <a.hcs> [b.hcs ...] [-o katalog] [--minify] [--dev] [--watch] [--ssr] [--base /sciezka] [--assets katalog] - strona (use <mode:website>), docs/WEBSITE.md")
     usage_cmd("emit-module", "transpiluje JEDEN plik do JEDNEGO modulu .rs, bez wiedzy o reszcie projektu - uzywane WEWNETRZNIE przez `bit build` przy `using <inna-wersja>`, patrz docs/MULTI_VERSION.md")
@@ -1552,6 +1578,47 @@ fun main() [
         exit(cmd_emit_module(src_em, out_em, mod_name_em))
     ]
 
+    if first == "android" [
+        let _rest_a = argv.remove(0)
+        if argv.len() > 0 and (argv[0].clone() == "setup" or argv[0].clone() == "init") [
+            let sub_a = argv.remove(0)
+            let dir_a = first_positional(argv, [])
+            if dir_a == "" [
+                dir_a = "."
+            ]
+            if sub_a == "init" [
+                exit(android_init(dir_a))
+            ]
+            exit(android_setup(dir_a))
+        ]
+        if argv.len() > 0 and argv[0].clone() == "import" [
+            let _rest_i = argv.remove(0)
+            let out_i = ""
+            match find_flag_value(argv, "-o", "--output") [
+                Some(v) -> [
+                    out_i = v
+                ]
+                None -> [
+                ]
+            ]
+            exit(cmd_android_import(first_positional(argv, ["-o", "--output"]), out_i))
+        ]
+        let src_a = first_positional(argv, ["-o", "--output"])
+        if src_a == "" [
+            log("hackerc android: brak wymaganego argumentu 'source'")
+            exit(1)
+        ]
+        let out_a = ""
+        match find_flag_value(argv, "-o", "--output") [
+            Some(v) -> [
+                out_a = v
+            ]
+            None -> [
+            ]
+        ]
+        exit(cmd_android(src_a, out_a, true))
+    ]
+
     if first == "kotlin" [
         let _rest_k = argv.remove(0)
         let src_k = first_positional(argv, ["-o", "--output"])
@@ -1706,6 +1773,16 @@ fun main() [
         ]
         !!! `use <lang:javascript>` / `use <mode:website>` w pliku wejsciowym
         !!! zmieniaja cel `build` (JavaScript / strona zamiast crate'a Rust).
+        !!! `use <os:android>`: budowanie przez Gradle (docs/ANDROID.md)
+        if android_file_is(src.clone()) [
+            let an_src = read_file_or(src.clone(), "")
+            let an_err = android_directive_error(android_uses(an_src))
+            if an_err != "" [
+                elog(src + ": " + c_red("error[android]:") + " " + an_err)
+                exit(1)
+            ]
+            exit(android_gradle_build(src.clone(), has_flag(argv, "--release")))
+        ]
         let js_target = js_build_target(src.clone())
         if js_target != "" [
             let js_out = ""
