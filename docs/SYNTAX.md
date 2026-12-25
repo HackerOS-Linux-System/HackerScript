@@ -128,7 +128,7 @@ klucze: `lang`, `mode`, `os`, `crosscompile`, `arc`.
 | `use <lang:javascript>` (alias `js`) | `hackerc build` generuje JavaScript (Node.js) zamiast crate'a Rust — patrz `docs/JAVASCRIPT.md` |
 | `use <mode:website>` | `hackerc build` generuje stronę (`index.html` + `app.js`) — patrz `docs/WEBSITE.md` |
 | `style { ... }` (nie `use`, osobna konstrukcja) | surowy CSS dla `mode:website`, wstawiany do `index.html` — patrz sekcja „Style” w `docs/WEBSITE.md` |
-| `use <lang:kotlin>` | eksperymentalny backend Kotlina (`hackerc kotlin`) |
+| `use <lang:kotlin>` | backend Kotlina (`hackerc kotlin`, eksperymentalny); z `use <os:android>` - dialekt Android, `docs/ANDROID.md` |
 | `use <os:linux\|windows\|macos\|ios\|android>` | system docelowy (0.6): guard `compile_error!`, wskazówka `target` dla `bit`, `target_os()` — patrz `docs/OS.md` |
 | `use <crosscompile>`, `use <arc:architektura>` | zapisywane w pliku pomocniczym dla `bit` |
 
