@@ -1,0 +1,132 @@
+include <lexer>
+get <std:string> import <str_contains::str_join>
+
+fun an_word_end(src: Str, i: Int, n: Int) -> Int [
+    let j = i
+    while j < n and an_is_ident_char(src.char_at(j)) [
+        j = j + 1
+    ]
+    end j
+]
+
+!!! Zwraca tekst `.hcs`; "" gdy niezamkniety napis/komentarz.
+fun android_from_kotlin(src: Str) -> Str [
+    let n = src.len()
+    while n > 0 and src.char_at(n - 1) == "" [
+        n = n - 1
+    ]
+    let out: List<Str> = ["use <os:android>\nuse <lang:kotlin>\n"]
+    let i = 0
+    let last = ""
+    while i < n [
+        let c = src.char_at(i)
+        let next = an_at(src.clone(), i + 1, n)
+        if c == "\"" [
+            let e = an_string_end(src.clone(), i, n)
+            if e < 0 [
+                end ""
+            ]
+            out.push(src.slice(i, e))
+            last = "\""
+            i = e
+        ] elif c == "'" [
+            let j = i + 1
+            while j < n and src.char_at(j) != "'" [
+                if src.char_at(j) == "\\" [
+                    j = j + 1
+                ]
+                j = j + 1
+            ]
+            out.push(src.slice(i, j + 1))
+            last = "'"
+            i = j + 1
+        ] elif c == "/" and next == "/" [
+            let j = i
+            while j < n and src.char_at(j) != "\n" [
+                j = j + 1
+            ]
+            out.push("!!" + src.slice(i + 2, j))
+            i = j
+        ] elif c == "/" and next == "*" [
+            !! komentarz blokowy: kazda linia dostaje `!!`, liczba linii bez zmian
+            let j = i + 2
+            while j + 1 < n and not (src.char_at(j) == "*" and src.char_at(j + 1) == "/") [
+                j = j + 1
+            ]
+            if j + 1 >= n [
+                end ""
+            ]
+            let body = src.slice(i + 2, j)
+            let line = "!! "
+            let lines: List<Str> = []
+            let k = 0
+            while body.char_at(k) != "" [
+                let b = body.char_at(k)
+                if b == "\n" [
+                    lines.push(line)
+                    line = "!! "
+                ] else [
+                    line = line + b
+                ]
+                k = k + 1
+            ]
+            i = j + 2
+            !! kod za `*/` w tej samej linii nie moze wpasc do komentarza
+            let q = i
+            while an_at(src.clone(), q, n) == " " [
+                q = q + 1
+            ]
+            if an_at(src.clone(), q, n) != "\n" and q < n [
+                line = line + "\n"
+            ]
+            lines.push(line)
+            out.push(str_join(lines, "\n"))
+        ] elif an_is_alpha(c.clone()) or an_is_digit(c.clone()) [
+            let j = an_word_end(src.clone(), i, n)
+            let w = src.slice(i, j)
+            !! Kotlinowe `a or b` to operacje bitowe / infix na Boolean
+            if (w == "or" or w == "and") and last != "." and last != "fun" and an_at(src.clone(), j, n) != "(" [
+                w = "bit" + w
+            ]
+            last = w.clone()
+            out.push(w)
+            i = j
+        ] elif c == "!" and next == "!" [
+            if last == ")" or last == "]" or last == "}" or (last.len() > 0 and an_is_ident_char(last.char_at(0))) [
+                out.push(".unwrap()")
+            ] else [
+                out.push("not not ")
+            ]
+            last = ")"
+            i = i + 2
+        ] elif c == "&" and next == "&" [
+            out.push("and")
+            last = "and"
+            i = i + 2
+        ] elif c == "|" and next == "|" [
+            out.push("or")
+            last = "or"
+            i = i + 2
+        ] elif c == "{" [
+            !! `foo{` bez spacji byloby w dialekcie indeksem
+            let before = an_at(src.clone(), i - 1, n)
+            if i > 0 and before != " " and before != "\n" and before != "(" [
+                out.push(" ")
+            ]
+            out.push("[")
+            last = "["
+            i = i + 1
+        ] elif c == "}" [
+            out.push("]")
+            last = "}"
+            i = i + 1
+        ] else [
+            out.push(c.clone())
+            if c != " " and c != "\n" and c != "\t" and c != "\r" [
+                last = c.clone()
+            ]
+            i = i + 1
+        ]
+    ]
+    end str_join(out, "")
+]
