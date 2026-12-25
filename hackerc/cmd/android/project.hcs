@@ -1,0 +1,415 @@
+include <android_backend>
+include <android_import>
+include <android_gradle>
+include <ui_backend>
+get <std:io> import <file_readable>
+get <std:fs> import <create_dir_ok::list_dir_full_paths>
+get <std:string> import <str_ends_with::str_contains::str_split::str_join>
+get <std:path> import <path_dirname::path_join>
+get <std:env> import <env_var_or>
+get <std:term> import <c_red>
+
+fun an_has(uses: List<Str>, what: Str) -> Bool [
+    let i = 0
+    while i < uses.len() [
+        if uses[i].clone() == what [
+            end true
+        ]
+        i = i + 1
+    ]
+    end false
+]
+
+fun an_source(path: Str) -> Str [
+    match read_file(path) [
+        Ok(s) -> [
+            end s
+        ]
+        Err(_e) -> [
+            end ""
+        ]
+    ]
+]
+
+!!! Pusty napis = dyrektywy sa poprawne.
+fun android_directive_error(uses: List<Str>) -> Str [
+    if not an_has(uses.clone(), "os:android") [
+        end ""
+    ]
+    if not an_has(uses.clone(), "lang:kotlin") [
+        end "`use <os:android>` wymaga `use <lang:kotlin>` w tym samym pliku"
+    ]
+    if an_has(uses.clone(), "os:linux") or an_has(uses.clone(), "os:windows") or an_has(uses.clone(), "os:macos") or an_has(uses.clone(), "os:ios") [
+        end "`use <os:android>` nie mozna laczyc z innym `use <os:...>`"
+    ]
+    end ""
+]
+
+!!! Plik nalezy do dialektu Android: deklaruje `use <os:android>` albo lezy w `src/main/hcs/`.
+fun is_android_source(path: Str, source: Str) -> Bool [
+    if str_contains(path, "src/main/hcs/") [
+        end true
+    ]
+    if not str_contains(source.clone(), "android") [
+        end false
+    ]
+    end an_has(android_uses(source), "os:android")
+]
+
+fun android_file_is(path: Str) -> Bool [
+    if not file_readable(path.clone()) [
+        end false
+    ]
+    end is_android_source(path.clone(), an_source(path))
+]
+
+fun an_report(path: Str, r: AnResult) [
+    elog(path + ":" + r.line.to_string() + ":" + r.col.to_string() + ": " + c_red("error[android]:") + " " + r.message.clone())
+]
+
+!!! `hackerc check`/`lint` dla pliku Android: skladnia i dyrektywy. Typy sprawdza `kotlinc`.
+fun android_check_file(path: Str) -> Int [
+    let source = an_source(path.clone())
+    let de = android_directive_error(android_uses(source.clone()))
+    if de != "" [
+        elog(path + ": " + c_red("error[android]:") + " " + de)
+        end 1
+    ]
+    let r = android_translate(source)
+    if not r.ok [
+        an_report(path, r)
+        end 1
+    ]
+    log(ui_ok_tag("hackerc check:") + " " + path + " OK (skladnia; typy i API sprawdza kotlinc przy `hackerc build`)")
+    end 0
+]
+
+fun an_collect(dir: Str, out: List<Str>) -> List<Str> [
+    let acc = out.clone()
+    match list_dir_full_paths(dir) [
+        Ok(entries) -> [
+            let i = 0
+            while i < entries.len() [
+                let p: Str = entries[i].clone()
+                if str_ends_with(p.clone(), ".hcs") [
+                    acc.push(p)
+                ] else [
+                    acc = an_collect(p, acc.clone())
+                ]
+                i = i + 1
+            ]
+        ]
+        Err(_e) -> [
+        ]
+    ]
+    end acc
+]
+
+fun an_write(path: Str, text: Str) -> Bool [
+    let parent = path_dirname(path.clone())
+    if parent != "" [
+        let made = create_dir_ok(parent)
+    ]
+    match write_file(path.clone(), text) [
+        Ok(_w) -> [
+            end true
+        ]
+        Err(e) -> [
+            elog(c_red("hackerc:") + " " + path + ": " + e)
+            end false
+        ]
+    ]
+]
+
+fun an_collect_ext(dir: Str, ext: Str, out: List<Str>) -> List<Str> [
+    let acc = out.clone()
+    match list_dir_full_paths(dir) [
+        Ok(entries) -> [
+            let i = 0
+            while i < entries.len() [
+                let p: Str = entries[i].clone()
+                if str_ends_with(p.clone(), ext.clone()) [
+                    acc.push(p)
+                ] else [
+                    acc = an_collect_ext(p, ext.clone(), acc.clone())
+                ]
+                i = i + 1
+            ]
+        ]
+        Err(_e) -> [
+        ]
+    ]
+    end acc
+]
+
+!!! `hackerc android import <plik.kt|katalog> -o <wyjscie>`. Nie nadpisuje istniejacych `.hcs`.
+fun cmd_android_import(src: Str, out: Str) -> Int [
+    let single = file_readable(src.clone()) and str_ends_with(src.clone(), ".kt")
+    let files: List<Str> = []
+    if single [
+        files.push(src.clone())
+    ] else [
+        files = an_collect_ext(src.clone(), ".kt", files.clone())
+    ]
+    if files.len() == 0 or out == "" [
+        elog(c_red("hackerc android import:") + " potrzebne pliki .kt i `-o <wyjscie>`")
+        end 1
+    ]
+    let i = 0
+    let done = 0
+    while i < files.len() [
+        let f: Str = files[i].clone()
+        let dest = out.clone()
+        if not single [
+            let rel = f.slice(src.len(), f.len() - 3)
+            if rel.len() > 0 and rel.char_at(0) == "/" [
+                rel = rel.slice(1, rel.len())
+            ]
+            dest = path_join(out.clone(), rel + ".hcs")
+        ]
+        if file_readable(dest.clone()) [
+            elog(c_red("hackerc android import:") + " " + dest + " juz istnieje - pominieto")
+        ] else [
+            let text = android_from_kotlin(an_source(f.clone()))
+            if text == "" [
+                elog(c_red("hackerc android import:") + " " + f + ": niezamkniety napis albo komentarz")
+                end 1
+            ]
+            if not an_write(dest.clone(), text.clone()) [
+                end 1
+            ]
+            let r = android_translate(text)
+            if not r.ok [
+                an_report(dest, r)
+            ]
+            done = done + 1
+        ]
+        i = i + 1
+    ]
+    log(ui_ok_tag("hackerc android import:") + " przeniesiono plikow: " + done.to_string() + " (oryginaly .kt zostaja - usun je przed budowaniem)")
+    end 0
+]
+
+!!! `hackerc android <plik|katalog> [-o wyjscie]`. Najpierw tlumaczy WSZYSTKO,
+!!! zapisuje dopiero gdy zaden plik nie ma bledu.
+fun cmd_android(src: Str, out: Str, write: Bool) -> Int [
+    let files: List<Str> = []
+    let single = file_readable(src.clone()) and str_ends_with(src.clone(), ".hcs")
+    if single [
+        files.push(src.clone())
+    ] else [
+        files = an_collect(src.clone(), files.clone())
+    ]
+    if files.len() == 0 [
+        elog(c_red("hackerc android:") + " brak plikow .hcs w " + src)
+        end 1
+    ]
+    let results: List<Str> = []
+    let bad = 0
+    let declared = false
+    let i = 0
+    while i < files.len() [
+        let f: Str = files[i].clone()
+        let source = an_source(f.clone())
+        let uses = android_uses(source.clone())
+        if an_has(uses.clone(), "os:android") [
+            declared = true
+        ]
+        let de = android_directive_error(uses)
+        if de != "" [
+            elog(f + ": " + c_red("error[android]:") + " " + de)
+            bad = bad + 1
+        ]
+        let r = android_translate(source)
+        if not r.ok [
+            an_report(f, r.clone())
+            bad = bad + 1
+        ]
+        results.push(r.kotlin.clone())
+        i = i + 1
+    ]
+    if not declared [
+        elog(c_red("hackerc android:") + " zaden plik nie deklaruje `use <os:android>` + `use <lang:kotlin>`")
+        end 1
+    ]
+    if bad > 0 [
+        end 1
+    ]
+    if not write [
+        end 0
+    ]
+    let dest_root = out.clone()
+    let k = 0
+    while k < files.len() [
+        let f2: Str = files[k].clone()
+        let base = f2.slice(0, f2.len() - 4) + ".kt"
+        let dest = ""
+        if single [
+            dest = dest_root.clone()
+            if dest == "" [
+                dest = base.clone()
+            ] elif not str_ends_with(dest.clone(), ".kt") [
+                let parts = str_split(base.clone(), "/")
+                dest = path_join(dest.clone(), parts[parts.len() - 1].clone())
+            ]
+        ] else [
+            if dest_root == "" [
+                elog(c_red("hackerc android:") + " dla katalogu podaj `-o <katalog>`")
+                end 1
+            ]
+            let rel = base.slice(src.len(), base.len())
+            if rel.len() > 0 and rel.char_at(0) == "/" [
+                rel = rel.slice(1, rel.len())
+            ]
+            dest = path_join(dest_root.clone(), rel)
+        ]
+        if not an_write(dest, results[k].clone()) [
+            end 1
+        ]
+        k = k + 1
+    ]
+    log(ui_ok_tag("hackerc android:") + " przetlumaczono plikow: " + files.len().to_string())
+    end 0
+]
+
+fun an_absolute(p: Str) -> Str [
+    let out = p.clone()
+    native {Rust} [
+        if let Ok(c) = std::fs::canonicalize(&p) { out = c.to_string_lossy().to_string(); }
+    ]
+    end out
+]
+
+!!! Linia kompilatora Kotlina `.../<modul>/build/generated/<rodzaj>/<zadanie>/x/Y.kt:12:5 ...`
+!!! -> `.../<modul>/src/main/hcs/x/Y.hcs:12:5 ...`. Numery linii sa identyczne.
+fun android_map_line(line: Str) -> Str [
+    if not str_contains(line.clone(), "/build/generated/") or not str_contains(line.clone(), ".kt:") [
+        end line
+    ]
+    let halves = str_split(line.clone(), "/build/generated/")
+    if halves.len() != 2 [
+        end line
+    ]
+    let head = halves[0].clone()
+    let tail = str_split(halves[1].clone(), ".kt:")
+    if tail.len() < 2 [
+        end line
+    ]
+    let segs = str_split(tail[0].clone(), "/")
+    if segs.len() < 3 or not str_contains(segs[1].clone(), "hackerscript") [
+        end line
+    ]
+    let rel: List<Str> = []
+    let i = 2
+    while i < segs.len() [
+        rel.push(segs[i].clone())
+        i = i + 1
+    ]
+    let prefix = head.clone()
+    let file_url = str_split(head.clone(), "file://")
+    if file_url.len() == 2 [
+        prefix = str_join(file_url.clone(), "")
+    ]
+    let rest = tail[1].clone()
+    let j = 2
+    while j < tail.len() [
+        rest = rest + ".kt:" + tail[j].clone()
+        j = j + 1
+    ]
+    end prefix + "/src/main/hcs/" + str_join(rel, "/") + ".hcs:" + rest
+]
+
+!!! Katalog projektu w gore od pliku: settings.gradle(.kts) albo Bit.hk z [android].
+fun an_gradle_root(src: Str) -> Str [
+    let dir = path_dirname(an_absolute(src))
+    let steps = 0
+    while steps < 40 and dir != "" [
+        if file_readable(path_join(dir.clone(), "settings.gradle.kts")) or file_readable(path_join(dir.clone(), "settings.gradle")) or ag_hk_section(ag_read(path_join(dir.clone(), "Bit.hk")), "android").len() > 0 [
+            end dir
+        ]
+        let up = path_dirname(dir.clone())
+        if up == dir [
+            break
+        ]
+        dir = up
+        steps = steps + 1
+    ]
+    end ""
+]
+
+!!! Uruchamia Gradle i przepisuje sciezki w bledach linia po linii (na biezaco).
+fun an_stream(command: List<Str>) -> Int [
+    let code = 1
+    native {Rust} [
+        use std::io::BufRead;
+        let spawned = std::process::Command::new("sh")
+            .arg("-c").arg("exec \"$0\" \"$@\" 2>&1")
+            .args(command.iter())
+            .stdout(std::process::Stdio::piped())
+            .spawn();
+        match spawned {
+            Ok(mut child) => {
+                if let Some(out) = child.stdout.take() {
+                    for chunk in std::io::BufReader::new(out).split(b'\n') {
+                        let Ok(bytes) = chunk else { break };
+                        let line = String::from_utf8_lossy(&bytes).to_string();
+                        println!("{}", android_map_line(&line));
+                    }
+                }
+                code = child.wait().ok().and_then(|s| s.code()).unwrap_or(1) as i64;
+            }
+            Err(e) => eprintln!("hackerc build: {}", e),
+        }
+    ]
+    end code
+]
+
+!!! `hackerc build` dla `use <os:android>`: konfiguracja Gradle, walidacja `.hcs`, build.
+fun android_gradle_build(src: Str, release: Bool) -> Int [
+    let root = an_gradle_root(src.clone())
+    if root == "" [
+        elog(c_red("hackerc build:") + " `use <os:android>` wymaga projektu (settings.gradle.kts albo Bit.hk z [android] w katalogach nad " + src + "). Nowy: `hackerc android init <katalog>`")
+        end 1
+    ]
+    let hcs_dir = path_join(root.clone(), "app/src/main/hcs")
+    let inside = an_collect(hcs_dir.clone(), [])
+    if inside.len() == 0 [
+        elog(c_red("hackerc build:") + " brak plikow .hcs w " + hcs_dir)
+        end 1
+    ]
+    if cmd_android(hcs_dir, "", false) != 0 [
+        end 1
+    ]
+    if android_setup(root.clone()) != 0 [
+        end 1
+    ]
+    if not ag_check_sdk(root.clone()) [
+        end 1
+    ]
+    let command = ag_gradle_command(root.clone())
+    if command.len() == 0 [
+        end 1
+    ]
+    let task = "assembleDebug"
+    if release [
+        task = "assembleRelease"
+    ]
+    log(ui_ok_tag("hackerc build:") + " " + command[command.len() - 1].clone() + " " + task)
+    command.push("-p")
+    command.push(root.clone())
+    command.push(task)
+    command.push("--console=plain")
+    let exe = an_exe_path()
+    if exe != "" [
+        command.push("-Phackerc=" + exe)
+    ]
+    end an_stream(command)
+]
+
+fun an_exe_path() -> Str [
+    let out = ""
+    native {Rust} [
+        if let Ok(c) = std::env::current_exe() { out = c.to_string_lossy().to_string(); }
+    ]
+    end out
+]
