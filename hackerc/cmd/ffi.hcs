@@ -277,7 +277,7 @@ fun ffi_build_hlib(src: Str, out_hlib: Str, lib_name: Str, lib_version: Str, sig
     ]
 
     !!! AST calego projektu (jak Discovery w build_project)
-    let disc = Discovery([], dict(), [], own_version, dict())
+    let disc = Discovery([], dict(), [], own_version, dict(), "")
     disc.resolve(src.clone(), find_libs_root(src.clone()), none(), find_bit_cache_root(src.clone()))
     let bodies: List<Stmt> = []
     let fi = 0
