@@ -1,7 +1,3 @@
-include <backend>
-include <import>
-include <gradle>
-include <../ui_backend>
 get <std:io> import <file_readable>
 get <std:fs> import <create_dir_ok::list_dir_full_paths>
 get <std:string> import <str_ends_with::str_contains::str_split::str_join>
@@ -339,6 +335,10 @@ fun an_gradle_root(src: Str) -> Str [
 
 !!! Uruchamia Gradle i przepisuje sciezki w bledach linia po linii (na biezaco).
 fun an_stream(command: List<Str>) -> Int [
+    end an_stream_lang(command, "kotlin", "")
+]
+
+fun an_stream_lang(command: List<Str>, lang: Str, shared: Str) -> Int [
     let code = 1
     native {Rust} [
         use std::io::BufRead;
@@ -353,7 +353,10 @@ fun an_stream(command: List<Str>) -> Int [
                     for chunk in std::io::BufReader::new(out).split(b'\n') {
                         let Ok(bytes) = chunk else { break };
                         let line = String::from_utf8_lossy(&bytes).to_string();
-                        println!("{}", android_map_line(&line));
+                        let mut mapped = android_map_line(&line);
+                        if !shared.is_empty() { mapped = dx_shared(&mapped, &shared); }
+                        mapped = mapped.replace("/cache/android/app/src/main/hcs/", "/cmd/");
+                        println!("{}", dx_line(&mapped, &lang));
                     }
                 }
                 code = child.wait().ok().and_then(|s| s.code()).unwrap_or(1) as i64;
@@ -366,6 +369,10 @@ fun an_stream(command: List<Str>) -> Int [
 
 !!! `hackerc build` dla `use <os:android>`: konfiguracja Gradle, walidacja `.hcs`, build.
 fun android_gradle_build(src: Str, release: Bool) -> Int [
+    let found = br_root(src.clone())
+    if found != "" and an_layout_is_cmd(found.clone()) [
+        end android_build_cmd_layout(found, release)
+    ]
     let root = an_gradle_root(src.clone())
     if root == "" [
         elog(c_red("hackerc build:") + " `use <os:android>` wymaga projektu (settings.gradle.kts albo Bit.hk z [android] w katalogach nad " + src + "). Nowy: `hackerc android init <katalog>`")
@@ -412,4 +419,106 @@ fun an_exe_path() -> Str [
         if let Ok(c) = std::env::current_exe() { out = c.to_string_lossy().to_string(); }
     ]
     end out
+]
+
+!!! Uklad projektu: `cmd/*.hcs` + `Bit.hk` (z sekcja [android]).
+fun an_layout_is_cmd(root: Str) -> Bool [
+    if an_collect(path_join(root.clone(), "app/src/main/hcs"), []).len() > 0 [
+        end false
+    ]
+    if ag_hk_section(ag_read(path_join(root.clone(), "Bit.hk")), "android").len() == 0 [
+        end false
+    ]
+    end an_collect(path_join(root, "cmd"), []).len() > 0
+]
+
+fun an_copy(from: Str, to: Str) -> Bool [
+    let parent = path_dirname(to.clone())
+    let made = create_dir_ok(parent)
+    end br_run(["cp", "-r", from, to]) == 0
+]
+
+fun an_exists(path: Str) -> Bool [
+    let yes = false
+    native {Rust} [
+        yes = std::path::Path::new(&path).exists();
+    ]
+    end yes
+]
+
+!!! Generuje projekt Gradle w `cache/android/`, buduje i kopiuje APK do `build/`.
+fun android_build_cmd_layout(root: Str, release: Bool) -> Int [
+    let cmd_dir = path_join(root.clone(), "cmd")
+    if cmd_android(cmd_dir.clone(), "", false) != 0 [
+        end 1
+    ]
+    let gen = path_join(root.clone(), "cache/android")
+    br_clear(path_join(gen.clone(), "app/src"))
+    let main_dir = path_join(gen.clone(), "app/src/main")
+    let made = create_dir_ok(main_dir.clone())
+    let ok = an_copy(path_join(root.clone(), "Bit.hk"), path_join(gen.clone(), "Bit.hk"))
+    ok = an_copy(cmd_dir, path_join(main_dir.clone(), "hcs")) and ok
+    !! opcjonalne: zasoby, manifest, proguard
+    let dirs: List<Str> = ["res", "assets"]
+    let i = 0
+    while i < dirs.len() [
+        let from = path_join(root.clone(), dirs[i].clone())
+        if an_exists(from.clone()) [
+            ok = an_copy(from, path_join(main_dir.clone(), dirs[i].clone())) and ok
+        ]
+        i = i + 1
+    ]
+    ok = sh_emit_android(root.clone(), path_join(main_dir.clone(), "hcs")) and ok
+    let manifest = path_join(root.clone(), "AndroidManifest.xml")
+    if an_exists(manifest.clone()) [
+        ok = an_copy(manifest, path_join(main_dir, "AndroidManifest.xml")) and ok
+    ] else [
+        let name = ag_get(ag_hk_section(ag_read(path_join(root.clone(), "Bit.hk")), "package"), "name", "app")
+        ok = an_write(path_join(main_dir, "AndroidManifest.xml"), an_default_manifest(br_xml(name))) and ok
+    ]
+    let pro = path_join(root.clone(), "proguard-rules.pro")
+    if an_exists(pro.clone()) [
+        ok = an_copy(pro, path_join(gen.clone(), "app/proguard-rules.pro")) and ok
+    ]
+    let local = path_join(root.clone(), "local.properties")
+    if an_exists(local.clone()) [
+        ok = an_copy(local, path_join(gen.clone(), "local.properties")) and ok
+    ]
+    if not ok or android_setup(gen.clone()) != 0 or not ag_check_sdk(gen.clone()) [
+        end 1
+    ]
+    let command = ag_gradle_command(gen.clone())
+    if command.len() == 0 [
+        end 1
+    ]
+    let variant = "debug"
+    let task = "assembleDebug"
+    if release [
+        variant = "release"
+        task = "assembleRelease"
+    ]
+    command.push("-p")
+    command.push(gen.clone())
+    command.push(task)
+    command.push("--console=plain")
+    let exe = an_exe_path()
+    if exe != "" [
+        command.push("-Phackerc=" + exe)
+    ]
+    let code = an_stream_lang(command, "kotlin", sh_dir(root.clone()))
+    if code != 0 [
+        end code
+    ]
+    let pkg = ag_hk_section(ag_read(path_join(root.clone(), "Bit.hk")), "package")
+    let apk_name = ag_get(pkg.clone(), "name", "app") + "-" + ag_get(pkg, "version", "0.1.0") + "-" + variant + ".apk"
+    let apk = path_join(root.clone(), "build/" + apk_name)
+    if not an_copy(path_join(gen, "app/build/outputs/apk/" + variant + "/app-" + variant + ".apk"), apk.clone()) [
+        end 1
+    ]
+    log(ui_ok_tag("hackerc build:") + " plik instalacyjny: " + apk)
+    end 0
+]
+
+fun an_default_manifest(label: Str) -> Str [
+    end "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n    <application android:label=\"" + label + "\" android:theme=\"@android:style/Theme.Material.NoActionBar\">\n        <activity android:name=\".MainActivity\" android:exported=\"true\">\n            <intent-filter>\n                <action android:name=\"android.intent.action.MAIN\" />\n                <category android:name=\"android.intent.category.LAUNCHER\" />\n            </intent-filter>\n        </activity>\n    </application>\n</manifest>\n"
 ]
