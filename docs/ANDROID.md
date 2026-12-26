@@ -55,6 +55,22 @@ anonimowe `fun`, `where`, samodzielne bloki. Wnętrze `${...}` w napisach trafia
 
 W dialekcie bitowe operacje to `a bitor b`, `a bitand b` (`and`/`or` są logiczne).
 
+## Struktura projektu
+
+```
+projekt/
+  cmd/*.hcs                (podkatalogi dozwolone)
+  Bit.hk                   ([android] + [android-dependencies])
+  res/ assets/             (opcjonalnie)
+  AndroidManifest.xml      (opcjonalnie - bez niego powstaje domyślny z MainActivity)
+  proguard-rules.pro       (opcjonalnie)
+```
+
+`hackerc build <projekt> [--release]` generuje Gradle w `cache/android/` i zapisuje APK w `build/`.
+Release jest podpisany kluczem z `ANDROID_KEYSTORE`, `ANDROID_KEYSTORE_PASSWORD`,
+`ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`, a bez nich kluczem debug (nie do publikacji).
+Stary układ `app/src/main/hcs/` nadal działa.
+
 ## Gradle
 
 `hackerc` działa w jednym z dwóch trybów:
@@ -86,9 +102,9 @@ Android SDK **nie jest pobierany** (wymaga akceptacji licencji): ustaw `ANDROID_
 
 ## Przenoszenie istniejącej aplikacji
 
-1. `hackerc android import app/src/main/java -o app/src/main/hcs`
+1. `hackerc android import app/src/main/java/<pakiet> -o cmd`
 2. Usuń przeniesione `.kt` (inaczej będą zduplikowane klasy).
-3. `hackerc build app/src/main/hcs/<pakiet>/MainActivity.hcs`
+3. Przenieś `res/`, manifest i zależności do `Bit.hk`, potem `hackerc build .`
 
 ## Testy
 
