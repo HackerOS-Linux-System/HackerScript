@@ -1,0 +1,74 @@
+fun dx_line(line: Str, lang: Str) -> Str [
+    let out = line.clone()
+    native {Rust} [
+        if line.contains(".hcs") || line.contains("error CS") {
+            let terms: &[(&str, &str)] = match lang.as_str() {
+                "swift" => &[("func", "fun"), ("return", "end"), ("String", "Str"), ("{", "["), ("}", "]"), ("&&", "and"), ("||", "or")],
+                "csharp" => &[("string", "Str"), ("int", "Int"), ("bool", "Bool"), ("double", "Float"), ("return", "end"), ("{", "["), ("}", "]"), ("&&", "and"), ("||", "or")],
+                _ => &[("String", "Str"), ("return", "end"), ("{", "["), ("}", "]"), ("&&", "and"), ("||", "or")],
+            };
+            let fix = |s: &str| -> String {
+                let mut res = String::new();
+                let mut word = String::new();
+                let mut flush = |w: &mut String, r: &mut String| {
+                    match terms.iter().find(|(a, _)| *a == w.as_str()) {
+                        Some((_, b)) => r.push_str(b),
+                        None => r.push_str(w),
+                    }
+                    w.clear();
+                };
+                for c in s.chars() {
+                    if c.is_alphanumeric() || c == '_' { word.push(c); continue; }
+                    flush(&mut word, &mut res);
+                    res.push(c);
+                }
+                flush(&mut word, &mut res);
+                for (a, b) in terms.iter().filter(|(a, _)| !a.chars().all(char::is_alphanumeric)) {
+                    res = res.replace(a, b);
+                }
+                res
+            };
+            let chars: Vec<char> = line.chars().collect();
+            let mut r = String::new();
+            let mut i = 0;
+            while i < chars.len() {
+                let c = chars[i];
+                let opens = (c == '\'' || c == '`' || c == '"') && (i == 0 || !chars[i - 1].is_alphanumeric());
+                if opens {
+                    let close = if c == '`' { chars[i + 1..].iter().position(|&x| x == '\'' || x == '`') } else { chars[i + 1..].iter().position(|&x| x == c) };
+                    if let Some(p) = close {
+                        let inner: String = chars[i + 1..i + 1 + p].iter().collect();
+                        r.push(c);
+                        r.push_str(&fix(&inner));
+                        r.push(chars[i + 1 + p]);
+                        i += p + 2;
+                        continue;
+                    }
+                }
+                r.push(c);
+                i += 1;
+            }
+            out = r;
+        }
+    ]
+    end out
+]
+
+!!! Android: blad w wygenerowanym pliku wspolnym -> oryginal (naglowek to +2 linie).
+fun dx_shared(line: Str, dir: Str) -> Str [
+    let out = line.clone()
+    native {Rust} [
+        if let Some(at) = line.find("/shared_hcs/") {
+            let start = line[..at].find('/').unwrap_or(0);
+            let rest = &line[at + 12..];
+            if let Some(dot) = rest.find(".hcs:") {
+                let tail = &rest[dot + 5..];
+                let digits: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
+                if let Ok(n) = digits.parse::<i64>() {
+                    out = format!("{}{}/{}.hcs:{}{}", &line[..start], dir, &rest[..dot], (n - 2).max(1), &tail[digits.len()..]);
+                }
+            }
+        }
+    ]
+    end out
+]
