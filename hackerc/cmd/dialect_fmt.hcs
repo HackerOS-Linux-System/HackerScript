@@ -1,0 +1,143 @@
+fun dialect_format(source: Str, brace: Bool) -> Option<Str> [
+    let t = an_lex_ex(source.clone(), brace)
+    if t.error != "" [
+        end none()
+    ]
+    let lines = str_split(source, "\n")
+    let level: List<Int> = []
+    let keep: List<Bool> = []
+    let i = 0
+    while i < lines.len() [
+        level.push(-1)
+        keep.push(false)
+        i = i + 1
+    ]
+    !! stos: numer linii otwarcia kazdego niezamknietego nawiasu
+    let stack: List<Int> = []
+    let k = 0
+    let pending = 0
+    while k < t.texts.len() - 1 [
+        let x: Str = t.texts[k].clone()
+        let ln = t.lines[k] - 1
+        let first = ln < lines.len() and level[ln] < 0
+        let before = fmt_depth(stack.clone())
+        if x == ")" or x == "]" or x == "}" [
+            if stack.len() == 0 [
+                end none()
+            ]
+            let rest: List<Int> = []
+            let q = 0
+            while q < stack.len() - 1 [
+                rest.push(stack[q])
+                q = q + 1
+            ]
+            stack = rest
+        ]
+        if first [
+            let d = fmt_depth(stack.clone())
+            if x == "." or x == "?." or x == "and" or x == "or" or x == "?:" or x == "&&" [
+                d = d + 1
+            ]
+            level[ln] = d
+            !! linie z samym komentarzem przed tym tokenem: wciecie wnetrza bloku
+            let c = pending
+            while c < ln [
+                if level[c] < 0 [
+                    level[c] = before
+                ]
+                c = c + 1
+            ]
+        ]
+        if x == "(" or x == "[" or x == "{" [
+            stack.push(ln)
+        ]
+        !! napisy wielolinijkowe zostaja nietkniete
+        let extra = str_split(x, "\n").len() - 1
+        let m = 1
+        while m <= extra and ln + m < lines.len() [
+            keep[ln + m] = true
+            level[ln + m] = 0
+            m = m + 1
+        ]
+        pending = ln + extra + 1
+        k = k + 1
+    ]
+    if stack.len() > 0 [
+        end none()
+    ]
+    let out: List<Str> = []
+    let j = 0
+    while j < lines.len() [
+        if keep[j] [
+            out.push(lines[j].clone())
+        ] else [
+            let body = str_trim(lines[j].clone())
+            if body == "" [
+                out.push("")
+            ] else [
+                let d = level[j]
+                if d < 0 [
+                    d = 0
+                ]
+                let pad = ""
+                let s = 0
+                while s < d [
+                    pad = pad + "    "
+                    s = s + 1
+                ]
+                !! linia otwierajaca napis wielolinijkowy: koniec linii nalezy do napisu
+                if j + 1 < lines.len() and keep[j + 1] [
+                    out.push(pad + fmt_trim_start(lines[j].clone()))
+                ] else [
+                    out.push(pad + body)
+                ]
+            ]
+        ]
+        j = j + 1
+    ]
+    !! bez pustych linii na koncu, dokladnie jeden znak nowej linii
+    let count = out.len()
+    while count > 0 and out[count - 1].clone() == "" [
+        count = count - 1
+    ]
+    let kept: List<Str> = []
+    let q = 0
+    while q < count [
+        kept.push(out[q].clone())
+        q = q + 1
+    ]
+    let text = str_join(kept, "\n") + "\n"
+    end some(text)
+]
+
+!!! Liczba roznych linii z otwartymi nawiasami (`foo([` to jedno wciecie).
+fun fmt_depth(stack: List<Int>) -> Int [
+    let d = 0
+    let i = 0
+    while i < stack.len() [
+        if i == 0 or stack[i] != stack[i - 1] [
+            d = d + 1
+        ]
+        i = i + 1
+    ]
+    end d
+]
+
+fun fmt_trim_start(s: Str) -> Str [
+    let i = 0
+    while i < s.len() and (s.char_at(i) == " " or s.char_at(i) == "\t") [
+        i = i + 1
+    ]
+    end s.slice(i, s.len())
+]
+
+!!! "" = to nie dialekt; "kotlin" / "brace".
+fun dialect_of(path: Str, source: Str) -> Str [
+    if is_android_source(path, source.clone()) [
+        end "kotlin"
+    ]
+    if br_kind_of(source.clone()) != "" or sh_is_shared(source) [
+        end "brace"
+    ]
+    end ""
+]
