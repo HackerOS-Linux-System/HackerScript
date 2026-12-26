@@ -113,6 +113,9 @@ fun flat_module_name(source: Str, name: Str, version: Option<Str>) -> Str [
 !!! (zamiast `_hks_`) zeby nigdy nie kolidowac z nazwa z `get <...>`.
 fun flat_include_module_name(path: Str) -> Str [
     let p = path
+    if p.len() >= 5 and p.slice(0, 5) == "root:" [
+        p = p.slice(5, p.len())
+    ]
     if p.len() >= 4 and p.slice(p.len() - 4, p.len()) == ".hcs" [
         p = p.slice(0, p.len() - 4)
     ]
