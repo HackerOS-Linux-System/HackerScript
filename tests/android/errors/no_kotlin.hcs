@@ -1,0 +1,2 @@
+use <os:android>
+fun f() [ ]
