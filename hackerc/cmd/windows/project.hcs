@@ -1,1 +1,419 @@
-include <>
+fun br_uses(source: Str) -> List<Str> [
+    let out: List<Str> = []
+    let lines = str_split(source, "\n")
+    let i = 0
+    while i < lines.len() [
+        let l = str_trim(str_split(lines[i].clone(), "!!")[0].clone())
+        if str_starts_with(l.clone(), "use <") and str_ends_with(l.clone(), ">") [
+            out.push(l.slice(5, l.len() - 1))
+        ]
+        i = i + 1
+    ]
+    end out
+]
+
+!!! "" (nie ten dialekt), "windows" (C# + WinForms/WPF), "csharp", "swift".
+fun br_kind_of(source: Str) -> Str [
+    let u = br_uses(source)
+    !! samo `use <os:windows>` tez oznacza C#
+    if an_has(u.clone(), "os:windows") and not an_has(u.clone(), "lang:swift") and not an_has(u.clone(), "lang:kotlin") [
+        end "windows"
+    ]
+    if an_has(u.clone(), "lang:c#") [
+        end "csharp"
+    ]
+    if an_has(u.clone(), "lang:swift") [
+        end "swift"
+    ]
+    end ""
+]
+
+!!! Pusty napis = dyrektywy poprawne.
+fun br_directive_error(source: Str) -> Str [
+    let u = br_uses(source)
+    let cs = an_has(u.clone(), "lang:c#")
+    let sw = an_has(u.clone(), "lang:swift")
+    if cs and sw [
+        end "`use <lang:c#>` i `use <lang:swift>` nie moga byc w jednym pliku"
+    ]
+    if cs and (an_has(u.clone(), "os:linux") or an_has(u.clone(), "os:android")) [
+        end "`use <lang:c#>` obsluguje tylko `use <os:windows>` albo brak `use <os:...>`"
+    ]
+    if sw and (an_has(u.clone(), "os:windows") or an_has(u.clone(), "os:android") or an_has(u.clone(), "os:linux")) [
+        end "`use <lang:swift>` obsluguje `use <os:ios>`, `use <os:macos>` albo brak `use <os:...>`"
+    ]
+    end ""
+]
+
+fun br_file_kind(path: Str) -> Str [
+    if not str_ends_with(path.clone(), ".hcs") or not file_readable(path.clone()) [
+        end ""
+    ]
+    end br_kind_of(an_source(path))
+]
+
+!!! Katalog z Bit.hk nad plikiem (albo sam katalog), "" gdy brak.
+fun br_root(path: Str) -> Str [
+    let dir = an_absolute(path)
+    let steps = 0
+    while steps < 40 and dir != "" [
+        if file_readable(path_join(dir.clone(), "Bit.hk")) [
+            end dir
+        ]
+        let up = path_dirname(dir.clone())
+        if up == dir [
+            break
+        ]
+        dir = up
+        steps = steps + 1
+    ]
+    end ""
+]
+
+!!! Tlumaczy jeden plik; drukuje blad. `line_map` dodaje dyrektywe z numerami
+!!! linii, dzieki czemu bledy kompilatora wskazuja plik `.hcs`.
+fun br_file(path: Str) -> Option<Str> [
+    end br_file_as(path, "")
+]
+
+!!! `target` dla plikow `lang:shared`: "swift" | "csharp" | "" (z projektu nad plikiem).
+fun br_file_as(path: Str, wanted: Str) -> Option<Str> [
+    let source = an_source(path.clone())
+    let swift_target = false
+    if sh_is_shared(source.clone()) [
+        !! plik wspolny: cel wynika z projektu ([windows] -> C#, inaczej Swift)
+        let root = br_root(path.clone())
+        let hk = ag_read(path_join(root.clone(), "Bit.hk"))
+        let target = "swift"
+        if ag_hk_section(hk, "windows").len() > 0 [
+            target = "csharp"
+        ]
+        if wanted != "" [
+            target = wanted.clone()
+        ]
+        swift_target = target == "swift"
+        let dir = sh_dir(root)
+        if dir == "" [
+            dir = path_dirname(an_absolute(path.clone()))
+        ]
+        match sh_to_dialect(path.clone(), source.clone(), sh_structs(sh_sources(an_collect(dir, []))), target, "hcs") [
+            Some(d) -> [
+                source = d
+            ]
+            None -> [
+                end none()
+            ]
+        ]
+    ]
+    let de = br_directive_error(source.clone())
+    if de != "" [
+        elog(path + ": " + c_red("error[dialekt]:") + " " + de)
+        end none()
+    ]
+    let swift = swift_target or an_has(br_uses(source.clone()), "lang:swift")
+    let r = br_translate(source, swift)
+    if not r.ok [
+        elog(path + ":" + r.line.to_string() + ":" + r.col.to_string() + ": " + c_red("error[dialekt]:") + " " + r.message.clone())
+        end none()
+    ]
+    let abs = an_absolute(path)
+    if swift [
+        end some("#sourceLocation(file: \"" + abs + "\", line: 1)\n" + r.code.clone())
+    ]
+    end some("#line 1 \"" + abs + "\"\n" + r.code.clone())
+]
+
+fun br_sources(src: Str) -> List<Str> [
+    if file_readable(src.clone()) and str_ends_with(src.clone(), ".hcs") [
+        end [src]
+    ]
+    let cmd = path_join(src.clone(), "cmd")
+    let found = an_collect(cmd, [])
+    if found.len() > 0 [
+        end found
+    ]
+    end an_collect(src, [])
+]
+
+!!! Tlumaczy wszystko; zapisuje tylko gdy zaden plik nie ma bledu.
+fun br_translate_all(src: Str, out: Str, write: Bool) -> Int [
+    let files = br_sources(src.clone())
+    let shared_dir = ""
+    if br_root(src.clone()) != "" [
+        shared_dir = sh_dir(br_root(src.clone()))
+    ]
+    if shared_dir != "" [
+        files = an_collect(shared_dir.clone(), files.clone())
+    ]
+    if files.len() == 0 [
+        elog(c_red("hackerc:") + " brak plikow .hcs w " + src)
+        end 1
+    ]
+    let codes: List<Str> = []
+    let bad = 0
+    let i = 0
+    let wanted = ""
+    if shared_dir != "" [
+        wanted = br_target(files.clone(), br_root(src.clone()))
+    ]
+    while i < files.len() [
+        match br_file_as(files[i].clone(), wanted.clone()) [
+            Some(c) -> [
+                codes.push(c)
+            ]
+            None -> [
+                bad = bad + 1
+            ]
+        ]
+        i = i + 1
+    ]
+    if bad > 0 [
+        end 1
+    ]
+    if not write [
+        log(ui_ok_tag("hackerc check:") + " " + src + " OK (skladnia; typy sprawdza kompilator docelowy)")
+        end 0
+    ]
+    let k = 0
+    while k < files.len() [
+        let f: Str = files[k].clone()
+        let ext = ".cs"
+        if str_starts_with(codes[k].clone(), "#sourceLocation") [
+            ext = ".swift"
+        ]
+        let parts = str_split(f.clone(), "/")
+        let base: Str = parts[parts.len() - 1].clone()
+        let entry = base == "main.hcs" and str_contains(codes[k].clone(), "@main")
+        let dest = base.slice(0, base.len() - 4) + ext
+        if out != "" [
+            !! zachowujemy podkatalogi wzgledem cmd/, zeby nazwy sie nie nadpisywaly
+            let halves = str_split(f.clone(), "/cmd/")
+            if halves.len() > 1 [
+                let rel: Str = halves[halves.len() - 1].clone()
+                dest = rel.slice(0, rel.len() - 4) + ext
+                if entry [
+                    dest = rel.slice(0, rel.len() - 8) + "App" + ext
+                ]
+            ]
+            if str_ends_with(out.clone(), ".cs") or str_ends_with(out.clone(), ".swift") [
+                dest = out.clone()
+            ] else [
+                dest = path_join(out.clone(), dest.clone())
+            ]
+        ] else [
+            dest = f.slice(0, f.len() - 4) + ext
+        ]
+        if not an_write(dest, codes[k].clone()) [
+            end 1
+        ]
+        k = k + 1
+    ]
+    if shared_dir != "" and out != "" [
+        let target = "csharp"
+        let ext = ".cs"
+        if str_starts_with(codes[0].clone(), "#sourceLocation") [
+            target = "swift"
+            ext = ".swift"
+        ]
+        if not an_write(path_join(out.clone(), "HcsRuntime" + ext), sh_runtime(target, "hcs")) [
+            end 1
+        ]
+    ]
+    log(ui_ok_tag("hackerc:") + " przetlumaczono plikow: " + files.len().to_string())
+    end 0
+]
+
+!!! jak br_run, ale bledy kompilatora w jezyku dialektu
+fun br_run_tool(command: List<Str>, lang: Str) -> Int [
+    end an_stream_lang(command, lang, "")
+]
+
+fun br_run(command: List<Str>) -> Int [
+    let code = 127
+    native {Rust} [
+        match std::process::Command::new(&command[0]).args(&command[1..]).status() {
+            Ok(s) => code = s.code().unwrap_or(1) as i64,
+            Err(e) => eprintln!("hackerc build: nie mozna uruchomic `{}`: {}", command[0], e),
+        }
+    ]
+    end code
+]
+
+fun br_clear(dir: Str) [
+    native {Rust} [
+        let _ = std::fs::remove_dir_all(&dir);
+    ]
+]
+
+fun br_xml(s: Str) -> Str [
+    let a = str_join(str_split(s, "&"), "&amp;")
+    let b = str_join(str_split(a, "<"), "&lt;")
+    end str_join(str_split(b, ">"), "&gt;")
+]
+
+!!! Generuje .csproj z Bit.hk i buduje: `dotnet publish` (jeden plik .exe),
+!!! a przy `[windows] -> installer => true` takze instalator przez NSIS.
+fun br_build_csharp(root: Str, windows: Bool, release: Bool) -> Int [
+    let hk = ag_read(path_join(root.clone(), "Bit.hk"))
+    let pkg = ag_hk_section(hk.clone(), "package")
+    let win = ag_hk_section(hk.clone(), "windows")
+    let name = ag_get(pkg.clone(), "name", "app")
+    let version = ag_get(pkg, "version", "0.1.0")
+    if str_contains(name.clone(), "/") or str_contains(name.clone(), "\"") or str_contains(name.clone(), "..") [
+        elog(c_red("hackerc build:") + " niedozwolona nazwa pakietu w Bit.hk")
+        end 1
+    ]
+    let ui = ag_get(win.clone(), "ui", "console")
+    let gen = path_join(root.clone(), "cache/csharp")
+    br_clear(gen.clone())
+    if br_translate_all(root.clone(), path_join(gen.clone(), "src"), true) != 0 [
+        end 1
+    ]
+    let framework = ag_get(win.clone(), "framework", "net8.0")
+    let props = ""
+    let kind = "Exe"
+    if windows and (ui == "winforms" or ui == "wpf") [
+        framework = framework + "-windows"
+        kind = "WinExe"
+        if ui == "winforms" [
+            props = "    <UseWindowsForms>true</UseWindowsForms>\n"
+        ] else [
+            props = "    <UseWPF>true</UseWPF>\n"
+        ]
+        props = props + "    <EnableWindowsTargeting>true</EnableWindowsTargeting>\n"
+    ]
+    let icon = path_join(root.clone(), "res/icon.ico")
+    if windows and file_readable(icon.clone()) [
+        props = props + "    <ApplicationIcon>" + br_xml(icon) + "</ApplicationIcon>\n"
+    ]
+    let deps = ag_hk_section(hk, "nuget-dependencies")
+    let refs = ""
+    let d = 0
+    while d < deps.len() [
+        let kv = str_split(deps[d].clone(), "=")
+        refs = refs + "    <PackageReference Include=\"" + br_xml(kv[0].clone()) + "\" Version=\"" + br_xml(kv[1].clone()) + "\" />\n"
+        d = d + 1
+    ]
+    let proj = "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <OutputType>" + kind + "</OutputType>\n    <TargetFramework>" + framework + "</TargetFramework>\n    <AssemblyName>" + br_xml(name.clone()) + "</AssemblyName>\n    <Version>" + br_xml(version.clone()) + "</Version>\n    <ImplicitUsings>enable</ImplicitUsings>\n    <Nullable>enable</Nullable>\n" + props + "  </PropertyGroup>\n  <ItemGroup>\n    <Using Static=\"true\" Include=\"HcsGlobals\" />\n" + refs + "  </ItemGroup>\n</Project>\n"
+    let proj_path = path_join(gen.clone(), name.clone() + ".csproj")
+    !! HcsGlobals musi istniec, nawet gdy zaden plik nie ma funkcji najwyzszego poziomu
+    if not an_write(proj_path.clone(), proj) or not an_write(path_join(gen.clone(), "src/_HcsGlobals.cs"), "public static partial class HcsGlobals { }\n") [
+        end 1
+    ]
+    let config = "Debug"
+    if release [ config = "Release" ]
+    let out = path_join(root.clone(), "build")
+    let command: List<Str> = [env_var_or("HACKERC_DOTNET", "dotnet"), "publish", proj_path, "-c", config, "-o", out.clone()]
+    if windows [
+        command.push("-r")
+        command.push(ag_get(win.clone(), "runtime", "win-x64"))
+        command.push("--self-contained")
+        command.push(ag_get(win.clone(), "self-contained", "true"))
+        command.push("-p:PublishSingleFile=true")
+    ]
+    if br_run_tool(command, "csharp") != 0 [
+        end 1
+    ]
+    if not windows or ag_get(win.clone(), "installer", "false") != "true" [
+        log(ui_ok_tag("hackerc build:") + " gotowe w " + out)
+        end 0
+    ]
+    end br_installer(root, name, version)
+]
+
+fun br_installer(root: Str, name: Str, version: Str) -> Int [
+    let setup = path_join(root.clone(), "build/" + name + "-" + version + "-setup.exe")
+    let script = "Unicode true\nName \"" + name + "\"\nOutFile \"" + setup + "\"\nInstallDir \"$LOCALAPPDATA\\Programs\\" + name + "\"\nRequestExecutionLevel user\nPage directory\nPage instfiles\nSection\n  SetOutPath \"$INSTDIR\"\n  File /r /x *-setup.exe \"" + path_join(root.clone(), "build") + "/*\"\n  WriteUninstaller \"$INSTDIR\\uninstall.exe\"\n  CreateShortcut \"$SMPROGRAMS\\" + name + ".lnk\" \"$INSTDIR\\" + name + ".exe\"\n  WriteRegStr HKCU \"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" + name + "\" \"DisplayName\" \"" + name + "\"\n  WriteRegStr HKCU \"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" + name + "\" \"UninstallString\" \"$INSTDIR\\uninstall.exe\"\nSectionEnd\nSection Uninstall\n  Delete \"$SMPROGRAMS\\" + name + ".lnk\"\n  RMDir /r \"$INSTDIR\"\n  DeleteRegKey HKCU \"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" + name + "\"\nSectionEnd\n"
+    let nsi = path_join(root, "cache/installer.nsi")
+    if not an_write(nsi.clone(), script) [
+        end 1
+    ]
+    if br_run([env_var_or("HACKERC_MAKENSIS", "makensis"), "-V2", nsi]) != 0 [
+        elog(c_red("hackerc build:") + " instalator wymaga NSIS (`makensis`); sam program jest w build/")
+        end 1
+    ]
+    log(ui_ok_tag("hackerc build:") + " instalator: " + setup)
+    end 0
+]
+
+fun br_build_swift(root: Str, release: Bool) -> Int [
+    let pkg = ag_hk_section(ag_read(path_join(root.clone(), "Bit.hk")), "package")
+    let name = ag_get(pkg, "name", "app")
+    if str_contains(name.clone(), "/") or str_contains(name.clone(), "\"") or str_contains(name.clone(), "..") [
+        elog(c_red("hackerc build:") + " niedozwolona nazwa pakietu w Bit.hk")
+        end 1
+    ]
+    let gen = path_join(root.clone(), "cache/swift")
+    br_clear(path_join(gen.clone(), "Sources"))
+    if br_translate_all(root.clone(), path_join(gen.clone(), "Sources/" + name), true) != 0 [
+        end 1
+    ]
+    let manifest = "// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(name: \"" + name + "\", targets: [.executableTarget(name: \"" + name + "\")])\n"
+    if not an_write(path_join(gen.clone(), "Package.swift"), manifest) [
+        end 1
+    ]
+    let config = "debug"
+    if release [ config = "release" ]
+    let command: List<Str> = [env_var_or("HACKERC_SWIFT", "swift"), "build", "--package-path", gen.clone(), "-c", config.clone()]
+    if br_run_tool(command, "swift") != 0 [
+        end 1
+    ]
+    let made = create_dir_ok(path_join(root.clone(), "build"))
+    end br_run(["cp", path_join(gen, ".build/" + config + "/" + name.clone()), path_join(root, "build/" + name)])
+]
+
+!!! `hackerc build` dla pliku lub katalogu projektu w dialekcie C#/Swift.
+fun br_build(src: Str, kind: Str, release: Bool) -> Int [
+    let root = br_root(src)
+    if root == "" [
+        elog(c_red("hackerc build:") + " potrzebny projekt: Bit.hk + cmd/*.hcs")
+        end 1
+    ]
+    if kind == "swift" [
+        let platforms = ap_platforms(root.clone())
+        if platforms.len() > 0 [
+            let i = 0
+            while i < platforms.len() [
+                let code = ap_build(root.clone(), platforms[i].clone(), release)
+                if code != 0 [
+                    end code
+                ]
+                i = i + 1
+            ]
+            end 0
+        ]
+        end br_build_swift(root, release)
+    ]
+    end br_build_csharp(root, kind == "windows", release)
+]
+
+!!! Rodzaj projektu, gdy `hackerc build` dostaje katalog albo cmd/main.hcs.
+fun br_project_kind(path: Str) -> Str [
+    if str_ends_with(path.clone(), ".hcs") [
+        end br_file_kind(path)
+    ]
+    let files = an_collect(path_join(path, "cmd"), [])
+    let i = 0
+    while i < files.len() [
+        let k = br_file_kind(files[i].clone())
+        if k != "" [
+            end k
+        ]
+        i = i + 1
+    ]
+    end ""
+]
+
+fun br_target(files: List<Str>, root: Str) -> Str [
+    if ag_hk_section(ag_read(path_join(root, "Bit.hk")), "windows").len() > 0 [
+        end "csharp"
+    ]
+    let i = 0
+    while i < files.len() [
+        if an_has(br_uses(an_source(files[i].clone())), "lang:c#") [
+            end "csharp"
+        ]
+        i = i + 1
+    ]
+    end "swift"
+]
