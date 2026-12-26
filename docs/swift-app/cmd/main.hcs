@@ -1,0 +1,47 @@
+use <lang:swift>
+
+import Foundation
+
+enum Mode [
+    case fast, slow
+]
+
+struct Point [
+    let x: Int
+    const id: Str = "p"
+
+    fun sum(_ k: Int) -> Int [
+        end x + k
+    ]
+]
+
+fun load(url: Str) async throws -> List<Str> [
+    end [url]
+]
+
+fun main() [
+    let p = Point(x: 2)
+    let xs = [1, 2, 3].map [ $0 * 2 ]
+    guard let first = xs.first else [
+        end
+    ]
+    for v in xs [ log(v) ]
+    if p.sum(1) > 2 and first > 0 [
+        log("x=\(p.x)")
+    ] elif first == 0 [
+        log("zero")
+    ] else [
+        log(xs[0])
+    ]
+    match first [
+        2 -> log("two")
+        _ -> [ ]
+    ]
+    try [
+        risky()
+    ] catch [
+        log(error)
+    ]
+]
+
+main()
