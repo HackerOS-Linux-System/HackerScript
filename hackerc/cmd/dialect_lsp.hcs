@@ -1,0 +1,195 @@
+struct DlSym [
+    name: Str,
+    kind: Str,
+    file: Str,
+    line: Int,
+    col: Int,
+    signature: Str,
+    doc: Str,
+    top: Bool
+]
+
+fun dl_symbols_of(file: Str, source: Str) -> List<DlSym> [
+    let out: List<DlSym> = []
+    let t = an_lex_ex(source.clone(), true)
+    let lines = str_split(source, "\n")
+    let depth = 0
+    let i = 0
+    while i + 1 < t.texts.len() [
+        let x: Str = t.texts[i].clone()
+        if x == "[" or x == "{" [
+            depth = depth + 1
+        ]
+        if x == "]" or x == "}" [
+            depth = depth - 1
+        ]
+        if br_in(x.clone(), "fun class struct interface enum protocol object record let const val var") [
+            let k = i + 1
+            if t.texts[k].clone() == "class" [
+                k = k + 1
+            ]
+            !! `fun Typ<T>.nazwa(` -> nazwa to ostatni identyfikator przed `(`
+            if x == "fun" [
+                let j = k
+                while j < t.texts.len() - 1 and t.texts[j].clone() != "(" [
+                    if t.kinds[j].clone() == "id" and (t.texts[j + 1].clone() == "(" or t.texts[j + 1].clone() == "<" and j == i + 1) [
+                        k = j
+                    ]
+                    j = j + 1
+                ]
+            ]
+            if k < t.texts.len() and t.kinds[k].clone() == "id" and t.texts[k].clone() != "class" [
+                let ln = t.lines[k]
+                let doc: List<Str> = []
+                let d = ln - 2
+                while d >= 0 and str_starts_with(str_trim(lines[d].clone()), "!!") [
+                    let c = str_trim(lines[d].clone())
+                    let s = 0
+                    while s < c.len() and c.char_at(s) == "!" [
+                        s = s + 1
+                    ]
+                    doc.insert(0, str_trim(c.slice(s, c.len())))
+                    d = d - 1
+                ]
+                out.push(DlSym(t.texts[k].clone(), x.clone(), file.clone(), ln, t.cols[k], str_trim(lines[ln - 1].clone()), str_join(doc, "\n"), depth <= 1))
+            ]
+        ]
+        i = i + 1
+    ]
+    end out
+]
+
+fun dl_index(path: Str, source: Str) -> List<DlSym> [
+    let out = dl_symbols_of(path.clone(), source)
+    let root = br_root(path.clone())
+    if root == "" [
+        end out
+    ]
+    let files = br_sources(root.clone())
+    let shared = sh_dir(root)
+    if shared != "" [
+        files = an_collect(shared, files.clone())
+    ]
+    let i = 0
+    while i < files.len() and i < 400 [
+        let f: Str = an_absolute(files[i].clone())
+        if f != an_absolute(path.clone()) [
+            let syms = dl_symbols_of(f.clone(), an_source(f))
+            let k = 0
+            while k < syms.len() [
+                if syms[k].top [
+                    out.push(syms[k].clone())
+                ]
+                k = k + 1
+            ]
+        ]
+        i = i + 1
+    ]
+    end out
+]
+
+fun dl_word(source: Str, line: Int, col: Int) -> Str [
+    let lines = str_split(source, "\n")
+    if line < 0 or line >= lines.len() [
+        end ""
+    ]
+    let l: Str = lines[line].clone()
+    let out = ""
+    native {Rust} [
+        let cs: Vec<char> = l.chars().collect();
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let mut a = (col.max(0) as usize).min(cs.len());
+        let mut b = a;
+        while a > 0 && word(cs[a - 1]) { a -= 1; }
+        while b < cs.len() && word(cs[b]) { b += 1; }
+        out = cs[a..b].iter().collect();
+    ]
+    end out
+]
+
+fun dl_range(s: DlSym) -> Str [
+    let a = "{\"line\":" + (s.line - 1).to_string() + ",\"character\":" + (s.col - 1).to_string() + "}"
+    let b = "{\"line\":" + (s.line - 1).to_string() + ",\"character\":" + (s.col - 1 + s.name.len()).to_string() + "}"
+    end "{\"start\":" + a + ",\"end\":" + b + "}"
+]
+
+fun dl_uri(path: Str) -> Str [
+    end "file://" + str_join(str_split(str_join(str_split(path, "%"), "%25"), " "), "%20")
+]
+
+fun dl_request(method: Str, path: Str, source: Str, line: Int, col: Int) -> Str [
+    if method == "textDocument/documentSymbol" [
+        let syms = dl_symbols_of(path, source)
+        let items: List<Str> = []
+        let i = 0
+        while i < syms.len() [
+            let s = syms[i].clone()
+            if s.top [
+                let kind = "13"
+                if s.kind == "fun" [ kind = "12" ]
+                if br_in(s.kind.clone(), "class object record interface protocol") [ kind = "5" ]
+                if s.kind == "struct" [ kind = "23" ]
+                if s.kind == "enum" [ kind = "10" ]
+                let r = dl_range(s.clone())
+                items.push("{\"name\":" + json_escape_string(s.name.clone()) + ",\"kind\":" + kind + ",\"range\":" + r.clone() + ",\"selectionRange\":" + r + "}")
+            ]
+            i = i + 1
+        ]
+        end "[" + str_join(items, ",") + "]"
+    ]
+    let syms = dl_index(path, source.clone())
+    if method == "textDocument/completion" [
+        let items: List<Str> = []
+        let seen: List<Str> = []
+        let i = 0
+        while i < syms.len() [
+            let s = syms[i].clone()
+            if not an_has(seen.clone(), s.name.clone()) [
+                seen.push(s.name.clone())
+                let kind = "6"
+                if s.kind == "fun" [ kind = "3" ]
+                if br_in(s.kind.clone(), "class struct object record interface protocol enum") [ kind = "7" ]
+                items.push("{\"label\":" + json_escape_string(s.name.clone()) + ",\"kind\":" + kind + ",\"detail\":" + json_escape_string(s.signature.clone()) + "}")
+            ]
+            i = i + 1
+        ]
+        let words = str_split("fun let const if elif else for while match end class struct enum import use", " ")
+        let w = 0
+        while w < words.len() [
+            items.push("{\"label\":" + json_escape_string(words[w].clone()) + ",\"kind\":14}")
+            w = w + 1
+        ]
+        end "[" + str_join(items, ",") + "]"
+    ]
+    let word = dl_word(source, line, col)
+    let hits: List<DlSym> = []
+    let i = 0
+    while i < syms.len() [
+        if syms[i].name == word [
+            hits.push(syms[i].clone())
+        ]
+        i = i + 1
+    ]
+    if hits.len() == 0 [
+        end "null"
+    ]
+    if method == "textDocument/definition" [
+        let items: List<Str> = []
+        let k = 0
+        while k < hits.len() [
+            let s = hits[k].clone()
+            items.push("{\"uri\":" + json_escape_string(dl_uri(an_absolute(s.file.clone()))) + ",\"range\":" + dl_range(s) + "}")
+            k = k + 1
+        ]
+        end "[" + str_join(items, ",") + "]"
+    ]
+    if method == "textDocument/hover" [
+        let s = hits[0].clone()
+        let md = "```hs\n" + s.signature.clone() + "\n```"
+        if s.doc != "" [
+            md = md + "\n" + s.doc.clone()
+        ]
+        end "{\"contents\":{\"kind\":\"markdown\",\"value\":" + json_escape_string(md) + "}}"
+    ]
+    end "null"
+]
