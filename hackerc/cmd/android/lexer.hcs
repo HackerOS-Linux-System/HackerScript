@@ -118,6 +118,11 @@ fun an_op_at(src: Str, i: Int, n: Int) -> Str [
 ]
 
 fun an_lex(source: Str) -> AnToks [
+    end an_lex_ex(source, false)
+]
+
+!!! `brace` = dialekty C# i Swift: `$"..."`, `@"..."`, `$0`, `=>`, `^ ~ #`.
+fun an_lex_ex(source: Str, brace: Bool) -> AnToks [
     let t = AnToks([], [], [], [], [], [], [], "", 0, 0)
     !! `len()` liczy bajty, a `char_at`/`slice` znaki - bez tej korekty polskie
     !! litery w komentarzu/napisie dawaly puste tokeny na koncu pliku
@@ -176,7 +181,44 @@ fun an_lex(source: Str) -> AnToks [
         let col = i - line_start + 1
         let kind = ""
         let j = i
-        if an_is_alpha(c.clone()) [
+        let nx = an_at(source.clone(), i + 1, n)
+        if brace and c == "@" and nx == "\"" [
+            !! napis doslowny C#: `""` to cudzyslow, `\` nic nie znaczy
+            kind = "str"
+            j = i + 2
+            while j < n [
+                if source.char_at(j) == "\"" [
+                    if an_at(source.clone(), j + 1, n) == "\"" [
+                        j = j + 2
+                        continue
+                    ]
+                    break
+                ]
+                j = j + 1
+            ]
+            j = j + 1
+        ] elif brace and c == "$" and nx == "\"" [
+            kind = "str"
+            j = an_string_end(source.clone(), i + 1, n)
+            if j < 0 [
+                t.error = "niezamkniety napis"
+                t.error_line = line
+                t.error_col = col
+                end t
+            ]
+        ] elif brace and c == "$" [
+            kind = "id"
+            j = i + 1
+            while j < n and an_is_ident_char(source.char_at(j)) [
+                j = j + 1
+            ]
+        ] elif brace and c == "=" and nx == ">" [
+            kind = "op"
+            j = i + 2
+        ] elif brace and (c == "^" or c == "~" or c == "#" or c == "\\") [
+            kind = "op"
+            j = i + 1
+        ] elif an_is_alpha(c.clone()) [
             kind = "id"
             while j < n and an_is_ident_char(source.char_at(j)) [
                 j = j + 1
