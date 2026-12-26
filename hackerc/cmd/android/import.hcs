@@ -1,4 +1,3 @@
-include <lexer>
 get <std:string> import <str_contains::str_join>
 
 fun an_word_end(src: Str, i: Int, n: Int) -> Int [
