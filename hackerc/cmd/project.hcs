@@ -84,6 +84,28 @@ fun find_substr(s: Str, needle: Str) -> Int [
 !!! moze wskazywac na plik spoza wlasnego katalogu przez `#[path =
 !!! "..."]`, tylko bez potrzeby takiej adnotacji.
 fun resolve_include_path(raw_path: Str, base_dir: Str) -> Option<Str> [
+    !! `root:a/b` (patrz inc_canonical): szukaj od katalogu pliku w gore
+    if str_starts_with(raw_path.clone(), "root:") [
+        let rel = raw_path.slice(5, raw_path.len())
+        let dir = base_dir.clone()
+        let steps = 0
+        while steps < 40 [
+            let f = path_join_safe(dir.clone(), rel.clone() + ".hcs")
+            if file_readable(f.clone()) [
+                end some(f)
+            ]
+            let m = path_join_safe(dir.clone(), rel.clone() + "/mod.hcs")
+            if file_readable(m.clone()) [
+                end some(m)
+            ]
+            if dir == "" or dir == "/" [
+                break
+            ]
+            dir = path_parent(dir.clone())
+            steps = steps + 1
+        ]
+        end none()
+    ]
     if raw_path.len() >= 5 and raw_path.slice(0, 5) == "work:" [
         let rest = raw_path.slice(5, raw_path.len())
         let member = rest
@@ -228,7 +250,9 @@ struct Discovery [
     !! przekazana przez `hackerc build --version-map`. Pusty `dict()`
     !! (domyslnie) = brak delegacji, kazdy plik MUSI byc w wersji
     !! `own_version` (stare zachowanie, bez zmian).
-    version_binaries: Dict<Str, Str>
+    version_binaries: Dict<Str, Str>,
+    !! katalog pliku wejsciowego - wzgledem niego powstaja nazwy modulow `include`
+    root_dir: Str
 ]
 
 impl Discovery [
@@ -378,6 +402,17 @@ impl Discovery [
                         new_body.push(s)
                     ]
                 ]
+                IncludeStmt(ipath) -> [
+                    !! nazwa modulu ma zawierac katalog: `include <lexer>` z `android/x.hcs`
+                    !! to `android/lexer`, a nie `lexer`
+                    let canon = inc_canonical(ipath.clone(), base_dir.clone(), self.root_dir.clone())
+                    if canon != ipath [
+                        new_body.push(IncludeStmt(canon))
+                        changed = true
+                    ] else [
+                        new_body.push(s)
+                    ]
+                ]
                 _ -> [
                     new_body.push(s)
                 ]
@@ -385,7 +420,7 @@ impl Discovery [
             i = i + 1
         ]
         if changed [
-            self.files[idx].program = Program(new_body, [], [], [], [])
+            self.files[idx].program = Program(new_body, prog.lines.clone(), prog.cols.clone(), prog.tags.clone(), prog.top_lines.clone())
         ]
     ]
 
@@ -404,6 +439,7 @@ impl Discovery [
         if not added [
             end
         ]
+        self.root_dir = inc_clean(path_parent(entry.clone()))
         self.normalize_last_file(path_parent(entry.clone()), libs_root.clone(), bit_root.clone())
 
         let queue: List<QueueItem> = []
@@ -565,7 +601,7 @@ impl Discovery [
                                 let di = 0
                                 while di < self.files.len() [
                                     if self.files[di].flat_name == flat and self.files[di].path != dup_file [
-                                        self.warnings.push("include <" + path.clone() + ">: kolizja nazwy modulu " + flat.clone() + " - plik " + dup_file.clone() + " zostal POMINIETY, bo pod ta sama nazwa zaladowano juz " + self.files[di].path.clone() + " (zmien nazwe jednego z plikow .hcs)")
+                                        self.warnings.push("BLAD: include <" + path.clone() + ">: kolizja nazwy modulu " + flat.clone() + " - plik " + dup_file.clone() + " zostal POMINIETY, bo pod ta sama nazwa zaladowano juz " + self.files[di].path.clone() + " (zmien nazwe jednego z plikow .hcs)")
                                     ]
                                     di = di + 1
                                 ]
@@ -686,7 +722,7 @@ fun collect_project_signatures(entry: Str, libs_root: Option<Str>, bootstrap_roo
         ]
     ]
 
-    let disc = Discovery([], dict(), [], own_version, version_binaries)
+    let disc = Discovery([], dict(), [], own_version, version_binaries, "")
     disc.resolve(entry, lr, br, vr)
 
     let functions: Dict<Str, Stmt> = dict()
@@ -969,7 +1005,7 @@ fun build_project(entry: Str, out_dir: Str, libs_root: Option<Str>, bootstrap_ro
         ]
     ]
 
-    let disc = Discovery([], dict(), [], own_version, version_binaries)
+    let disc = Discovery([], dict(), [], own_version, version_binaries, "")
     disc.resolve(entry.clone(), lr.clone(), br.clone(), vr.clone())
     let i = 0
     let wn = disc.warnings.len()
@@ -1882,4 +1918,69 @@ fun find_cpp_compiler() -> Option<Str> [
         i = i + 1
     ]
     end none()
+]
+
+!!! Usuwa `.` i `..` ze sciezki (tekstowo).
+fun inc_clean(p: Str) -> Str [
+    let parts = str_split(p.clone(), "/")
+    let out: List<Str> = []
+    let i = 0
+    while i < parts.len() [
+        let x: Str = parts[i].clone()
+        if x == ".." and out.len() > 0 and out[out.len() - 1].clone() != ".." [
+            let shorter: List<Str> = []
+            let k = 0
+            while k < out.len() - 1 [
+                shorter.push(out[k].clone())
+                k = k + 1
+            ]
+            out = shorter
+        ] elif x != "." and x != "" [
+            out.push(x)
+        ]
+        i = i + 1
+    ]
+    let joined = str_join(out, "/")
+    if str_starts_with(p, "/") [
+        end "/" + joined
+    ]
+    end joined
+]
+
+!!! Nazwa dla `include <raw>` liczona z polozenia pliku wzgledem katalogu wejsciowego.
+fun inc_canonical(raw: Str, base_dir: Str, root: Str) -> Str [
+    if str_starts_with(raw.clone(), "work:") or str_starts_with(raw.clone(), "root:") [
+        end raw
+    ]
+    match resolve_include_path(raw.clone(), base_dir) [
+        Some(file) -> [
+            let f = inc_clean(file)
+            let rel = f.clone()
+            if root != "" [
+                if not str_starts_with(f.clone(), root.clone() + "/") [
+                    end raw
+                ]
+                rel = f.slice(root.len() + 1, f.len())
+            ]
+            if str_starts_with(rel.clone(), "..") or not str_ends_with(rel.clone(), ".hcs") [
+                end raw
+            ]
+            let name = inc_drop(inc_drop(rel, ".hcs"), "/mod")
+            let plain = inc_drop(raw.clone(), ".hcs")
+            if name == plain [
+                end raw
+            ]
+            end "root:" + name
+        ]
+        None -> [
+            end raw
+        ]
+    ]
+]
+
+fun inc_drop(s: Str, suffix: Str) -> Str [
+    if str_ends_with(s.clone(), suffix.clone()) [
+        end s.slice(0, s.len() - suffix.len())
+    ]
+    end s
 ]
