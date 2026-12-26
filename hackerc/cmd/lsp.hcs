@@ -251,6 +251,35 @@ fun lsp_publish_android(uri: Str, source: Str) [
     lsp_send("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":" + params + "}")
 ]
 
+!!! Wspolny kod: czy da sie zamienic na dialekt (szczegoly w konsoli serwera).
+fun lsp_publish_shared(uri: Str, path: Str, source: Str) [
+    let diags: List<Diagnostic> = []
+    match sh_to_dialect(path, source.clone(), sh_structs([source]), "swift", "hcs") [
+        Some(_) -> [
+        ]
+        None -> [
+            diags.push(Diagnostic("error", "E0312", "kod spoza wspolnego podzbioru - `hackerc check` poda linie", 1, 1, 1, ""))
+        ]
+    ]
+    let params = "{\"uri\":" + json_escape_string(uri) + ",\"diagnostics\":" + lsp_diagnostics_array_json(diags) + "}"
+    lsp_send("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":" + params + "}")
+]
+
+!!! C# / Swift: skladnia i dyrektywy (typy sprawdza kompilator docelowy).
+fun lsp_publish_brace(uri: Str, source: Str) [
+    let diags: List<Diagnostic> = []
+    let de = br_directive_error(source.clone())
+    if de != "" [
+        diags.push(Diagnostic("error", "E0310", de, 1, 1, 1, ""))
+    ]
+    let r = br_translate(source.clone(), an_has(br_uses(source), "lang:swift"))
+    if not r.ok [
+        diags.push(Diagnostic("error", "E0311", r.message.clone(), r.line, r.col, 1, ""))
+    ]
+    let params = "{\"uri\":" + json_escape_string(uri) + ",\"diagnostics\":" + lsp_diagnostics_array_json(diags) + "}"
+    lsp_send("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":" + params + "}")
+]
+
 !!! Liczy diagnostyki DLA TEKSTU W PAMIECI (nie dla tego, co jest na
 !!! dysku - kluczowe: edytor wysyla niezapisane zmiany, `hackerc lsp`
 !!! NIGDY nie czyta pliku z dysku samodzielnie, patrz "ZNANE
@@ -262,6 +291,14 @@ fun lsp_check_and_publish(uri: Str, source: Str) [
     !! dialekt Android: tylko skladnia i dyrektywy (typy i API z JAR/AAR sprawdza kotlinc)
     if is_android_source(path.clone(), source.clone()) [
         lsp_publish_android(uri, source)
+        end
+    ]
+    if sh_is_shared(source.clone()) [
+        lsp_publish_shared(uri, lsp_uri_to_path(uri.clone()), source)
+        end
+    ]
+    if br_kind_of(source.clone()) != "" [
+        lsp_publish_brace(uri, source)
         end
     ]
     let parse_result_lsp = lsp_parse_with_direct_checked(source, path)
@@ -559,11 +596,22 @@ fun lsp_run() [
                                     let fmt_uri = lsp_params_uri(params.clone())
                                     match docs.fetch(fmt_uri.clone()) [
                                         Some(fsrc) -> [
-                                            let fparse = lsp_parse_with_direct_checked(fsrc.clone(), "dokument")
-                                            if fparse.errors.len() > 0 [
+                                            let dialect = dialect_of(lsp_uri_to_path(fmt_uri.clone()), fsrc.clone())
+                                            let formatted = ""
+                                            if dialect != "" [
+                                                match dialect_format(fsrc.clone(), dialect == "brace") [
+                                                    Some(df) -> [
+                                                        formatted = df
+                                                    ]
+                                                    None -> [
+                                                    ]
+                                                ]
+                                            ] elif lsp_parse_with_direct_checked(fsrc.clone(), "dokument").errors.len() == 0 [
+                                                formatted = format_source(fsrc.clone(), "dokument")
+                                            ]
+                                            if formatted == "" [
                                                 lsp_send_result(id_json, "null")
                                             ] else [
-                                                let formatted = format_source(fsrc.clone(), "dokument")
                                                 let nl = str_split(fsrc.clone(), "\n").len()
                                                 lsp_send_result(id_json, "[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":" + (nl as Str) + ",\"character\":0}},\"newText\":" + json_escape_string(formatted) + "}]")
                                             ]
@@ -588,8 +636,11 @@ fun lsp_run() [
                                     ]
                                     let req_line = lsp_params_pos(params.clone(), "line")
                                     let req_char = lsp_params_pos(params.clone(), "character")
+                                    !! nawigacja w dialektach nie jest obslugiwana - lepiej `null` niz bledne wyniki
                                     if not req_known [
                                         lsp_send_result(id_json, "null")
+                                    ] elif dialect_of(lsp_uri_to_path(req_uri.clone()), req_src.clone()) != "" or sh_is_shared(req_src.clone()) [
+                                        lsp_send_result(id_json, dl_request(method.clone(), lsp_uri_to_path(req_uri.clone()), req_src.clone(), req_line, req_char))
                                     ] elif method == "textDocument/hover" [
                                         lsp_send_result(id_json, lsp_hover_json(req_src, req_line, req_char))
                                     ] elif method == "textDocument/definition" [
