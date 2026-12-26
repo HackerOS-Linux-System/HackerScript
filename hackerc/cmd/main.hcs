@@ -15,11 +15,23 @@ include <lsp>
 include <kotlin_backend>
 include <javascript_backend>
 include <website_build>
-include <android>
-include <windows>
+include <android/lexer>
+include <android/backend>
+include <android/block>
+include <android/gradle>
+include <android/import>
+include <android/project>
+include <brace_backend>
+include <dialect_fmt>
+include <shared_backend>
+include <dialect_errors>
+include <dialect_lsp>
+include <windows/project>
+include <apple/import>
+include <apple/project>
 get <std:io> import <file_readable::read_file_or>
 get <std:fs> import <create_dir_ok>
-get <std:string> import <str_ends_with::str_join::str_replace>
+get <std:string> import <str_ends_with::str_join::str_replace::str_starts_with>
 get <std:term> import <c_bold_green::c_bold_red::c_bold_cyan::c_bold_yellow::c_red::c_gray::print_progress_line>
 
 const VERSION: Str = "0.7"
@@ -106,6 +118,9 @@ fun print_diagnostics(source: Str, filename: Str, diags: List<Diagnostic>, only_
 !!! `hackerc check <plik>` - tylko diagnostyka (typecheck), bez
 !!! zapisu. Zwraca kod wyjscia (0 = sukces). Parytet z `cmd_check`.
 fun cmd_check(src_path: Str) -> Int [
+    if br_file_kind(src_path.clone()) != "" [
+        end br_translate_all(src_path, "", false)
+    ]
     if android_file_is(src_path.clone()) [
         end android_check_file(src_path)
     ]
@@ -789,6 +804,9 @@ fun cmd_site(srcs: List<Str>, out_path: Str, opts: SiteOpts) -> Int [
 ]
 
 fun cmd_lint(src_path: Str) -> Int [
+    if br_file_kind(src_path.clone()) != "" [
+        end br_translate_all(src_path, "", false)
+    ]
     if android_file_is(src_path.clone()) [
         end android_check_file(src_path)
     ]
@@ -970,9 +988,17 @@ fun cmd_build(src_path: Str, out_dir: Str, crate_name: Str, libs_root: Option<St
             !!! `"warning"`.
             let wi = 0
             let wn = result.warnings.len()
+            let fatal = false
             while wi < wn [
+                if str_starts_with(result.warnings[wi].clone(), "BLAD:") [
+                    fatal = true
+                ]
                 log(ui_warn_tag("hackerc build: uwaga:") + " " + result.warnings[wi])
                 wi = wi + 1
+            ]
+            if fatal [
+                elog(c_red("hackerc build:") + " kolizja nazw modulow - zmien nazwe jednego z plikow")
+                exit(1)
             ]
 
             log(ui_ok_tag("hackerc build:") + " crate gotowy w " + c_bold_cyan(result.crate_dir) + " (uruchom `cargo build --release` tam)")
@@ -1274,17 +1300,27 @@ fun default_build_out_dir(src: Str) -> Str [
 !!! `dest_path == ""` -> zapisz w miejscu (parytet z `dest = src_path`
 !!! gdy `args.output` brak).
 fun cmd_fmt(src_path: Str, dest_path: Str, check_only: Bool) -> Int [
-    if android_file_is(src_path.clone()) [
-        elog(c_red("hackerc fmt:") + " formatowanie dialektu Android nie jest jeszcze obslugiwane (plik bez zmian)")
-        end 1
-    ]
     if not file_readable(src_path.clone()) [
         elog(c_red("hackerc:") + " nie znaleziono pliku " + src_path)
         end 1
     ]
     match read_file(src_path.clone()) [
         Ok(source) -> [
-            let formatted = format_source(source.clone(), src_path.clone())
+            let dialect = dialect_of(src_path.clone(), source.clone())
+            let formatted = source.clone()
+            if dialect == "" [
+                formatted = format_source(source.clone(), src_path.clone())
+            ] else [
+                match dialect_format(source.clone(), dialect == "brace") [
+                    Some(f) -> [
+                        formatted = f
+                    ]
+                    None -> [
+                        elog(c_red("hackerc fmt:") + " " + src_path + ": blad skladni - plik bez zmian")
+                        end 1
+                    ]
+                ]
+            ]
             if check_only [
                 if formatted != source [
                     elog(c_bold_red("hackerc fmt --check:") + " " + src_path + " NIE jest sformatowany")
@@ -1388,6 +1424,9 @@ fun print_usage() [
     usage_sub("hlib inspect <plik.hlib>")
     usage_sub("hlib verify <plik.hlib> [--pubkey HEX]")
     usage_sub("hlib keygen [-o klucz.key]")
+    usage_cmd("shared", "hackerc shared <katalog> --target kotlin|swift|csharp -o <wyj> - wspolny kod (use <lang:shared>), docs/SHARED.md")
+    usage_cmd("csharp", "hackerc csharp <plik|katalog> [-o wyjscie] - dialekt C# -> .cs (use <lang:c#>, use <os:windows>), docs/WINDOWS.md")
+    usage_cmd("swift", "hackerc swift <plik|katalog> [-o wyjscie] | swift import <.swift> -o <cmd> [--os ios] - docs/SWIFT.md")
     usage_cmd("android", "hackerc android [init|setup|import] <plik|katalog> [-o wyjscie] - dialekt Android -> Kotlin (use <os:android> + use <lang:kotlin>), docs/ANDROID.md")
     usage_cmd("js", "hackerc js <plik.hcs> [-o wynik.js] - JavaScript (use <lang:javascript>)")
     usage_cmd("website", "hackerc website <a.hcs> [b.hcs ...] [-o katalog] [--minify] [--dev] [--watch] [--ssr] [--base /sciezka] [--assets katalog] - strona (use <mode:website>), docs/WEBSITE.md")
@@ -1619,6 +1658,65 @@ fun main() [
         exit(cmd_android(src_a, out_a, true))
     ]
 
+    if first == "csharp" or first == "swift" [
+        let _rest_b = argv.remove(0)
+        if first == "swift" and argv.len() > 0 and argv[0].clone() == "import" [
+            let _sub_s = argv.remove(0)
+            let out_s = ""
+            match find_flag_value(argv, "-o", "--output") [
+                Some(v) -> [
+                    out_s = v
+                ]
+                None -> [
+                ]
+            ]
+            let os_s = ""
+            match find_flag_value(argv, "--os", "--os") [
+                Some(v) -> [
+                    os_s = v
+                ]
+                None -> [
+                ]
+            ]
+            exit(cmd_swift_import(first_positional(argv, ["-o", "--output", "--os"]), out_s, os_s))
+        ]
+        let src_b = first_positional(argv, ["-o", "--output"])
+        if src_b == "" [
+            log("hackerc " + first + ": brak wymaganego argumentu 'source'")
+            exit(1)
+        ]
+        let out_b = ""
+        match find_flag_value(argv, "-o", "--output") [
+            Some(v) -> [
+                out_b = v
+            ]
+            None -> [
+            ]
+        ]
+        exit(br_translate_all(src_b, out_b, true))
+    ]
+
+    if first == "shared" [
+        let _rest_h = argv.remove(0)
+        let target_h = ""
+        let out_h = ""
+        match find_flag_value(argv, "--target", "--target") [
+            Some(v) -> [
+                target_h = v
+            ]
+            None -> [
+            ]
+        ]
+        match find_flag_value(argv, "-o", "--output") [
+            Some(v) -> [
+                out_h = v
+            ]
+            None -> [
+            ]
+        ]
+        exit(cmd_shared(first_positional(argv, ["-o", "--output", "--target"]), target_h, out_h))
+    ]
+
     if first == "kotlin" [
         let _rest_k = argv.remove(0)
         let src_k = first_positional(argv, ["-o", "--output"])
@@ -1773,7 +1871,16 @@ fun main() [
         ]
         !!! `use <lang:javascript>` / `use <mode:website>` w pliku wejsciowym
         !!! zmieniaja cel `build` (JavaScript / strona zamiast crate'a Rust).
+        !!! C# / Swift (docs/WINDOWS.md, docs/SWIFT.md)
+        let br_kind = br_project_kind(src.clone())
+        if br_kind != "" [
+            exit(br_build(src.clone(), br_kind, has_flag(argv, "--release")))
+        ]
         !!! `use <os:android>`: budowanie przez Gradle (docs/ANDROID.md)
+        let proj_root = br_root(src.clone())
+        if proj_root != "" and not str_ends_with(src.clone(), ".hcs") and an_layout_is_cmd(proj_root.clone()) [
+            exit(android_build_cmd_layout(proj_root, has_flag(argv, "--release")))
+        ]
         if android_file_is(src.clone()) [
             let an_src = read_file_or(src.clone(), "")
             let an_err = android_directive_error(android_uses(an_src))
