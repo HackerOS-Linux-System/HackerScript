@@ -1,0 +1,20 @@
+[package]
+-> name => demo
+-> version => 0.1.0
+-> lang => hs
+
+[android]
+-> application-id => com.hackeros.demo
+-> min-sdk => 26
+-> compile-sdk => 35
+-> version-code => 1
+-> gradle => 8.11.1
+-> agp => 8.7.3
+-> kotlin => 2.0.21
+-> compose => true
+
+[android-dependencies]
+-> compose-bom => platform:androidx.compose:compose-bom:2024.12.01
+-> material3 => androidx.compose.material3:material3
+-> activity => androidx.activity:activity-compose:1.9.3
+-> viewmodel => androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7
