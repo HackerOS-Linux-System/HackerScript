@@ -1,0 +1,4 @@
+use <os:android>
+use <lang:kotlin>
+fun f() [
+    log(1)
