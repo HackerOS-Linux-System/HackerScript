@@ -1,0 +1,70 @@
+use <lang:c#>
+
+using System.Linq
+
+!! przyklad dialektu C#
+enum Mode [ Fast, Slow ]
+
+struct Point [
+    public x: Int
+    public y: Int
+
+    public init(x: Int, y: Int) [
+        this.x = x
+        this.y = y
+    ]
+]
+
+class Counter [
+    private let hits: Int = 0
+    public prop Name: Str
+
+    public fun Add(n: Int = 1) -> Int [
+        hits += n
+        end hits
+    ]
+]
+
+fun describe(m: Mode) -> Str [
+    match m [
+        Mode.Fast -> [ end "fast" ]
+        _ -> [ end "slow" ]
+    ]
+]
+
+async fun later() -> Int [
+    await Task.Delay(1)
+    end 7
+]
+
+@STAThread
+fun main(args: Str[]) [
+    let c = new Counter()
+    let p = new Point(2, 3)
+    let xs: List<Int> = new List<Int> { 1, 2, 3 }
+    const LIMIT: Int = 2
+    let big = xs.Where(v => [
+        end v >= LIMIT and not (v > 100)
+    ]).ToList()
+    for v in big [
+        c.Add(v)
+    ]
+    let i = 0
+    while i < 3 [
+        i++
+    ]
+    if c.Add() > 3 or p.x == 0 [
+        log($"ok {c.Add(0)} {describe(Mode.Fast)} {p.y}")
+    ] elif i == 3 [
+        log("elif")
+    ] else [
+        elog(@"C:\none")
+    ]
+    try [
+        throw new Exception("boom")
+    ] catch e: Exception [
+        log(e.Message)
+    ] finally [
+        log(later().Result)
+    ]
+]
