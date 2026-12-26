@@ -1,0 +1,16 @@
+use <os:windows>
+use <lang:c#>
+
+using System.Windows.Forms
+
+@STAThread
+fun main() [
+    Application.EnableVisualStyles()
+    let form = new Form { Text = "HackerScript", Width = 360, Height = 200 }
+    let button = new Button { Text = "Kliknij", Dock = DockStyle.Fill }
+    button.Click += (s, e) => [
+        MessageBox.Show("Witaj z HackerScript!")
+    ]
+    form.Controls.Add(button)
+    Application.Run(form)
+]
