@@ -1,0 +1,161 @@
+fun ap_tool(env: Str, name: Str) -> Str [
+    end env_var_or(env, name)
+]
+
+fun ap_bad(value: Str) -> Bool [
+    end str_contains(value.clone(), "\"") or str_contains(value.clone(), "/") or str_contains(value.clone(), "\n") or str_contains(value, "..")
+]
+
+!!! Platformy zadeklarowane w projekcie: "ios", "macos".
+fun ap_platforms(root: Str) -> List<Str> [
+    let found: List<Str> = []
+    let files = br_sources(root)
+    let ios = false
+    let mac = false
+    let i = 0
+    while i < files.len() [
+        let u = br_uses(an_source(files[i].clone()))
+        ios = ios or an_has(u.clone(), "os:ios")
+        mac = mac or an_has(u, "os:macos")
+        i = i + 1
+    ]
+    if ios [
+        found.push("ios")
+    ]
+    if mac [
+        found.push("macos")
+    ]
+    end found
+]
+
+fun ap_build(root: Str, platform: Str, release: Bool) -> Int [
+    let hk = ag_read(path_join(root.clone(), "Bit.hk"))
+    let pkg = ag_hk_section(hk.clone(), "package")
+    let cfg = ag_hk_section(hk, platform.clone())
+    let name = ag_get(pkg.clone(), "name", "app")
+    let version = ag_get(pkg, "version", "0.1.0")
+    let bundle = ag_get(cfg.clone(), "bundle-id", "")
+    if bundle == "" [
+        elog(c_red("hackerc build:") + " Bit.hk: brak `-> bundle-id => ...` w sekcji [" + platform + "]")
+        end 1
+    ]
+    let build_no = ag_get(cfg.clone(), "build-number", "1")
+    if ap_bad(name.clone()) or ap_bad(bundle.clone()) or ap_bad(version.clone()) or ap_bad(build_no.clone()) [
+        elog(c_red("hackerc build:") + " Bit.hk: niedozwolony znak w name/version/bundle-id/build-number")
+        end 1
+    ]
+    let config = "Debug"
+    if release [
+        config = "Release"
+    ]
+    let made = create_dir_ok(path_join(root.clone(), "build"))
+    if platform == "ios" [
+        end ap_ios(root, cfg, name, version, bundle, build_no, config)
+    ]
+    end ap_macos(root, cfg, name, version, bundle, build_no, release)
+]
+
+fun ap_ios(root: Str, cfg: List<Str>, name: Str, version: Str, bundle: Str, build_no: Str, config: Str) -> Int [
+    let gen = path_join(root.clone(), "cache/ios")
+    br_clear(gen.clone())
+    if br_translate_all(root.clone(), path_join(gen.clone(), "Sources"), true) != 0 [
+        end 1
+    ]
+    let min = ag_get(cfg.clone(), "deployment-target", "16.0")
+    let plist = "        GENERATE_INFOPLIST_FILE: YES\n        INFOPLIST_KEY_UILaunchScreen_Generation: YES\n"
+    if an_exists(path_join(root.clone(), "Info.plist")) [
+        if not an_copy(path_join(root.clone(), "Info.plist"), path_join(gen.clone(), "Info.plist")) [
+            end 1
+        ]
+        plist = "        GENERATE_INFOPLIST_FILE: NO\n        INFOPLIST_FILE: Info.plist\n"
+    ]
+    let resources = ""
+    if an_exists(path_join(root.clone(), "res/ios")) [
+        if not an_copy(path_join(root.clone(), "res/ios"), path_join(gen.clone(), "Resources")) [
+            end 1
+        ]
+        resources = "      - Resources\n"
+    ]
+    let team = env_var_or("IOS_TEAM_ID", "")
+    if ap_bad(team.clone()) [
+        elog(c_red("hackerc build:") + " niepoprawny IOS_TEAM_ID")
+        end 1
+    ]
+    let signing = "        CODE_SIGNING_ALLOWED: NO\n"
+    if team != "" [
+        signing = "        CODE_SIGN_STYLE: Automatic\n        DEVELOPMENT_TEAM: \"" + team.clone() + "\"\n"
+    ]
+    let spec = "name: " + name.clone() + "\noptions:\n  deploymentTarget:\n    iOS: \"" + min + "\"\n  projectFormat: xcode15_0\ntargets:\n  " + name.clone() + ":\n    type: application\n    platform: iOS\n    sources:\n      - Sources\n" + resources + "    settings:\n      base:\n        SWIFT_VERSION: \"5.0\"\n        PRODUCT_BUNDLE_IDENTIFIER: " + bundle + "\n        MARKETING_VERSION: \"" + version.clone() + "\"\n        CURRENT_PROJECT_VERSION: \"" + build_no + "\"\n        TARGETED_DEVICE_FAMILY: \"1,2\"\n" + plist + signing
+    let yml = path_join(gen.clone(), "project.yml")
+    if not an_write(yml.clone(), spec) [
+        end 1
+    ]
+    if br_run([ap_tool("HACKERC_XCODEGEN", "xcodegen"), "generate", "--spec", yml, "--project", gen.clone()]) != 0 [
+        end 1
+    ]
+    let derived = path_join(gen.clone(), "dd")
+    let command: List<Str> = [ap_tool("HACKERC_XCODEBUILD", "xcodebuild"), "-project", path_join(gen.clone(), name.clone() + ".xcodeproj"), "-scheme", name.clone(), "-configuration", config.clone(), "-sdk", "iphoneos", "-derivedDataPath", derived.clone()]
+    if team != "" [
+        command.push("-allowProvisioningUpdates")
+    ]
+    command.push("build")
+    if br_run_tool(command, "swift") != 0 [
+        end 1
+    ]
+    let payload = path_join(gen.clone(), "ipa/Payload")
+    let app = path_join(derived, "Build/Products/" + config + "-iphoneos/" + name.clone() + ".app")
+    if not an_copy(app, path_join(payload, name.clone() + ".app")) [
+        end 1
+    ]
+    let ipa = path_join(an_absolute(root), "build/" + name + "-" + version + ".ipa")
+    br_clear(ipa.clone())
+    if br_run(["sh", "-c", "cd \"$1\" && rm -f \"$2\" && zip -qry \"$2\" Payload", "sh", path_join(gen, "ipa"), ipa.clone()]) != 0 [
+        end 1
+    ]
+    if team == "" [
+        log(ui_warn_tag("hackerc build:") + " " + ipa + " jest NIEPODPISANY - przed instalacja trzeba go podpisac (albo ustaw IOS_TEAM_ID)")
+    ] else [
+        log(ui_ok_tag("hackerc build:") + " plik instalacyjny: " + ipa)
+    ]
+    end 0
+]
+
+fun ap_macos(root: Str, cfg: List<Str>, name: Str, version: Str, bundle: Str, build_no: Str, release: Bool) -> Int [
+    let gen = path_join(root.clone(), "cache/macos")
+    br_clear(path_join(gen.clone(), "Sources"))
+    br_clear(path_join(gen.clone(), "dmg"))
+    if br_translate_all(root.clone(), path_join(gen.clone(), "Sources/" + name.clone()), true) != 0 [
+        end 1
+    ]
+    let min = ag_get(cfg, "deployment-target", "13.0")
+    let manifest = "// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(name: \"" + name.clone() + "\", platforms: [.macOS(\"" + min.clone() + "\")], targets: [.executableTarget(name: \"" + name.clone() + "\")])\n"
+    if not an_write(path_join(gen.clone(), "Package.swift"), manifest) [
+        end 1
+    ]
+    let config = "debug"
+    if release [
+        config = "release"
+    ]
+    if br_run_tool([ap_tool("HACKERC_SWIFT", "swift"), "build", "--package-path", gen.clone(), "-c", config.clone()], "swift") != 0 [
+        end 1
+    ]
+    let app = path_join(gen.clone(), "dmg/" + name.clone() + ".app")
+    let bin = path_join(gen.clone(), ".build/" + config + "/" + name.clone())
+    if not an_copy(bin, path_join(app.clone(), "Contents/MacOS/" + name.clone())) [
+        end 1
+    ]
+    let info = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n<key>CFBundleExecutable</key><string>" + br_xml(name.clone()) + "</string>\n<key>CFBundleName</key><string>" + br_xml(name.clone()) + "</string>\n<key>CFBundleIdentifier</key><string>" + br_xml(bundle) + "</string>\n<key>CFBundlePackageType</key><string>APPL</string>\n<key>CFBundleShortVersionString</key><string>" + br_xml(version.clone()) + "</string>\n<key>CFBundleVersion</key><string>" + br_xml(build_no) + "</string>\n<key>LSMinimumSystemVersion</key><string>" + br_xml(min) + "</string>\n<key>NSHighResolutionCapable</key><true/>\n</dict></plist>\n"
+    if not an_write(path_join(app.clone(), "Contents/Info.plist"), info) [
+        end 1
+    ]
+    !! podpis ad-hoc wystarcza lokalnie; do dystrybucji ustaw MACOS_SIGN_IDENTITY
+    if br_run([ap_tool("HACKERC_CODESIGN", "codesign"), "--force", "--deep", "-s", env_var_or("MACOS_SIGN_IDENTITY", "-"), app]) != 0 [
+        end 1
+    ]
+    let dmg = path_join(root, "build/" + name.clone() + "-" + version + ".dmg")
+    if br_run([ap_tool("HACKERC_HDIUTIL", "hdiutil"), "create", "-volname", name, "-srcfolder", path_join(gen, "dmg"), "-ov", "-format", "UDZO", dmg.clone()]) != 0 [
+        end 1
+    ]
+    log(ui_ok_tag("hackerc build:") + " plik instalacyjny: " + dmg)
+    end 0
+]
