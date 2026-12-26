@@ -1,0 +1,261 @@
+fun sw_comments(src: Str) -> Str [
+    let out: List<Str> = []
+    let i = 0
+    let n = src.len()
+    while n > 0 and src.char_at(n - 1) == "" [
+        n = n - 1
+    ]
+    let start = 0
+    let depth = 0
+    while i < n [
+        let c = src.char_at(i)
+        let next = an_at(src.clone(), i + 1, n)
+        if c == "#" and next == "\"" [
+            let j = i + 2
+            while j < n and not (src.char_at(j) == "\"" and an_at(src.clone(), j + 1, n) == "#") [
+                j = j + 1
+            ]
+            i = j + 2
+        ] elif c == "\"" [
+            let e = an_string_end(src.clone(), i, n)
+            if e < 0 [
+                i = i + 1
+            ] else [
+                i = e
+            ]
+        ] elif c == "/" and next == "/" [
+            out.push(src.slice(start, i))
+            out.push("!!")
+            start = i + 2
+            while i < n and src.char_at(i) != "\n" [
+                i = i + 1
+            ]
+        ] elif c == "/" and next == "*" [
+            out.push(src.slice(start, i))
+            out.push("!!")
+            i = i + 2
+            start = i
+            depth = 1
+            while i < n and depth > 0 [
+                let x = src.char_at(i)
+                if x == "*" and an_at(src.clone(), i + 1, n) == "/" [
+                    depth = depth - 1
+                    if depth == 0 [
+                        out.push(src.slice(start, i))
+                    ]
+                    i = i + 2
+                    start = i
+                ] elif x == "/" and an_at(src.clone(), i + 1, n) == "*" [
+                    depth = depth + 1
+                    i = i + 2
+                ] elif x == "\n" [
+                    out.push(src.slice(start, i))
+                    out.push("\n!!")
+                    i = i + 1
+                    start = i
+                ] else [
+                    i = i + 1
+                ]
+            ]
+            !! kod po `*/` w tej samej linii trafia do nowej, zeby nie stal sie komentarzem
+            let k = i
+            while k < n and (src.char_at(k) == " " or src.char_at(k) == "\t") [
+                k = k + 1
+            ]
+            if k < n and src.char_at(k) != "\n" [
+                out.push("\n")
+            ]
+        ] else [
+            i = i + 1
+        ]
+    ]
+    if start < n [
+        out.push(src.slice(start, n))
+    ]
+    end str_join(out, "")
+]
+
+!!! W odstepach przed tokenem lekser zapisal `!!` jako `//` - przywracamy.
+fun sw_pre(pre: Str) -> Str [
+    let lines = str_split(pre, "\n")
+    let out: List<Str> = []
+    let i = 0
+    while i < lines.len() [
+        let parts = str_split(lines[i].clone(), "//")
+        if parts.len() < 2 [
+            out.push(lines[i].clone())
+        ] else [
+            let rest: List<Str> = []
+            let k = 1
+            while k < parts.len() [
+                rest.push(parts[k].clone())
+                k = k + 1
+            ]
+            out.push(parts[0].clone() + "!!" + str_join(rest, "//"))
+        ]
+        i = i + 1
+    ]
+    end str_join(out, "\n")
+]
+
+!!! Czy token `i` zaczyna instrukcje (tak samo widzi to tlumacz).
+fun sw_starts(texts: List<Str>, nls: List<Bool>, i: Int) -> Bool [
+    if i == 0 [
+        end true
+    ]
+    let p: Str = texts[i - 1].clone()
+    if br_in(p.clone(), "private public internal fileprivate open static final override mutating weak lazy unowned nonisolated convenience required indirect") [
+        end true
+    ]
+    if p == "{" [
+        end true
+    ]
+    if nls[i] [
+        end not br_in(p, ": , ( [ = && || + - . ?")
+    ]
+    if i >= 2 and texts[i - 2].clone() == "@" [
+        end true
+    ]
+    if p == ")" [
+        !! `@Atrybut(...) var`
+        let depth = 0
+        let k = i - 1
+        while k >= 0 [
+            if texts[k].clone() == ")" [
+                depth = depth + 1
+            ]
+            if texts[k].clone() == "(" [
+                depth = depth - 1
+                if depth == 0 [
+                    break
+                ]
+            ]
+            k = k - 1
+        ]
+        end k >= 2 and texts[k - 2].clone() == "@"
+    ]
+    end false
+]
+
+!!! "" = blad leksera.
+fun swift_to_hcs(source: Str, os_name: Str) -> Str [
+    let t = an_lex_ex(sw_comments(source), true)
+    if t.error != "" [
+        elog(c_red("hackerc swift import:") + " linia " + t.error_line.to_string() + ": " + t.error.clone())
+        end ""
+    ]
+    let out: List<Str> = []
+    if os_name != "" [
+        out.push("use <os:" + os_name + ">\n")
+    ]
+    out.push("use <lang:swift>\n\n")
+    let i = 0
+    let n = t.texts.len()
+    while i < n [
+        let x: Str = t.texts[i].clone()
+        let pre = sw_pre(t.pres[i].clone())
+        let p = ""
+        if i > 0 [
+            p = t.texts[i - 1].clone()
+        ]
+        let nx = ""
+        if i + 1 < n [
+            nx = t.texts[i + 1].clone()
+        ]
+        if x == "&&" or x == "||" or (x == "&" and nx == "&" and not t.sps[i + 1]) or (x == "|" and nx == "|" and not t.sps[i + 1]) [
+            if x.len() == 1 [
+                i = i + 1
+            ]
+            let word = "and"
+            if x == "|" or x == "||" [
+                word = "or"
+            ]
+            if pre == "" [
+                pre = " "
+            ]
+            x = word
+            if i + 1 < n and t.pres[i + 1].clone() == "" [
+                x = word + " "
+            ]
+        ] elif x == "{" [
+            let word = "["
+            if br_in(p.clone(), "= ( , : == != -> in return [ + - * / && || ?? < >") [
+                word = "closure ["
+            ]
+            if pre == "" and i > 0 [
+                pre = " "
+            ]
+            x = word
+        ] elif x == "}" [
+            x = "]"
+        ] elif x == "[" [
+            !! indeks / tablica / typ: przyklejamy, zeby nie zostal blokiem
+            if not t.nls[i] and t.sps[i] and not br_in(p.clone(), "= ( , : == != -> in return [ + - * / && || ??") [
+                pre = ""
+            ]
+        ] elif t.kinds[i].clone() == "id" and sw_starts(t.texts.clone(), t.nls.clone(), i) [
+            if x == "let" [
+                x = "const"
+            ] elif x == "var" [
+                x = "let"
+            ] elif x == "func" [
+                x = "fun"
+            ] elif x == "return" [
+                x = "end"
+            ]
+        ]
+        out.push(pre)
+        out.push(x)
+        i = i + 1
+    ]
+    end str_join(out, "")
+]
+
+fun cmd_swift_import(src: Str, out: Str, os_name: Str) -> Int [
+    let single = file_readable(src.clone()) and str_ends_with(src.clone(), ".swift")
+    let files: List<Str> = []
+    if single [
+        files.push(src.clone())
+    ] else [
+        files = an_collect_ext(src.clone(), ".swift", files.clone())
+    ]
+    if files.len() == 0 or out == "" [
+        elog(c_red("hackerc swift import:") + " potrzebne pliki .swift i `-o <wyjscie>`")
+        end 1
+    ]
+    let i = 0
+    let done = 0
+    let bad = 0
+    while i < files.len() [
+        let f: Str = files[i].clone()
+        let dest = out.clone()
+        if not single [
+            let rel = f.slice(src.len(), f.len() - 6)
+            if rel.len() > 0 and rel.char_at(0) == "/" [
+                rel = rel.slice(1, rel.len())
+            ]
+            dest = path_join(out.clone(), rel + ".hcs")
+        ]
+        if file_readable(dest.clone()) [
+            elog(c_red("hackerc swift import:") + " " + dest + " juz istnieje - pominieto")
+        ] else [
+            let text = swift_to_hcs(an_source(f.clone()), os_name.clone())
+            if text == "" or not an_write(dest.clone(), text.clone()) [
+                bad = bad + 1
+            ] else [
+                let r = br_translate(text, true)
+                if not r.ok [
+                    elog(dest + ":" + r.line.to_string() + ": " + r.message.clone())
+                    bad = bad + 1
+                ]
+                done = done + 1
+            ]
+        ]
+        i = i + 1
+    ]
+    log(ui_ok_tag("hackerc swift import:") + " przeniesiono plikow: " + done.to_string())
+    if bad > 0 [
+        end 1
+    ]
+    end 0
+]
