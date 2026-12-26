@@ -1,5 +1,3 @@
-include <block>
-include <../ui_backend>
 get <std:io> import <file_readable>
 get <std:fs> import <create_dir_ok>
 get <std:string> import <str_join::str_split::str_contains::str_trim::str_starts_with>
@@ -153,7 +151,7 @@ fun ag_generate(root: Str) -> Int [
     if compose == "true" [
         app = app + "    id(\"org.jetbrains.kotlin.plugin.compose\")\n"
     ]
-    app = app + "}\n\nandroid {\n    namespace = \"" + app_id + "\"\n    compileSdk = " + compile + "\n    defaultConfig {\n        applicationId = \"" + app_id + "\"\n        minSdk = " + min + "\n        targetSdk = " + target + "\n        versionCode = " + code + "\n        versionName = \"" + version + "\"\n    }\n    compileOptions {\n        sourceCompatibility = JavaVersion.VERSION_17\n        targetCompatibility = JavaVersion.VERSION_17\n    }\n    kotlinOptions { jvmTarget = \"17\" }\n    buildFeatures { compose = " + compose + " }\n}\n\ndependencies {\n"
+    app = app + "}\n\nandroid {\n    namespace = \"" + app_id + "\"\n    compileSdk = " + compile + "\n    defaultConfig {\n        applicationId = \"" + app_id + "\"\n        minSdk = " + min + "\n        targetSdk = " + target + "\n        versionCode = " + code + "\n        versionName = \"" + version + "\"\n    }\n    compileOptions {\n        sourceCompatibility = JavaVersion.VERSION_17\n        targetCompatibility = JavaVersion.VERSION_17\n    }\n    kotlinOptions { jvmTarget = \"17\" }\n    buildFeatures { compose = " + compose + " }\n" + ag_release_block(root.clone()) + "}\n\ndependencies {\n"
     let j = 0
     while j < deps.len() [
         let kv = str_split(deps[j].clone(), "=")
@@ -349,6 +347,16 @@ fun ag_check_sdk(root: Str) -> Bool [
     end false
 ]
 
+!!! Podpisany APK release, zeby dalo sie go zainstalowac: klucz z ANDROID_KEYSTORE,
+!!! a bez niego klucz debug (do publikacji w sklepie ustaw wlasny).
+fun ag_release_block(root: Str) -> Str [
+    let pro = ""
+    if file_readable(path_join(root, "app/proguard-rules.pro")) [
+        pro = "            isMinifyEnabled = true\n            isShrinkResources = true\n            proguardFiles(getDefaultProguardFile(\"proguard-android-optimize.txt\"), \"proguard-rules.pro\")\n"
+    ]
+    end "    signingConfigs {\n        create(\"hcs\") {\n            System.getenv(\"ANDROID_KEYSTORE\")?.let { storeFile = file(it) }\n            storePassword = System.getenv(\"ANDROID_KEYSTORE_PASSWORD\")\n            keyAlias = System.getenv(\"ANDROID_KEY_ALIAS\")\n            keyPassword = System.getenv(\"ANDROID_KEY_PASSWORD\") ?: System.getenv(\"ANDROID_KEYSTORE_PASSWORD\")\n        }\n    }\n    buildTypes {\n        getByName(\"release\") {\n" + pro + "            signingConfig = signingConfigs.getByName(if (System.getenv(\"ANDROID_KEYSTORE\") != null) \"hcs\" else \"debug\")\n        }\n    }\n"
+]
+
 !!! `hackerc android init <katalog>` - nowy projekt (Bit.hk + manifest + MainActivity.hcs).
 fun android_init(dir: Str) -> Int [
     if file_readable(path_join(dir.clone(), "Bit.hk")) [
@@ -370,17 +378,14 @@ fun android_init(dir: Str) -> Int [
         clean = "app"
     ]
     let id = "org.example.app" + clean
-    let src = path_join(dir.clone(), "app/src/main/hcs")
+    let src = path_join(dir.clone(), "cmd")
     let made = create_dir_ok(src.clone())
     let hk = "[package]\n-> name => " + clean + "\n-> version => 0.1.0\n-> lang => hs\n\n[android]\n-> application-id => " + id + "\n-> min-sdk => 26\n-> compile-sdk => 35\n-> version-code => 1\n-> gradle => 8.11.1\n-> agp => 8.7.3\n-> kotlin => 2.0.21\n-> compose => true\n\n[android-dependencies]\n-> compose-bom => platform:androidx.compose:compose-bom:2024.12.01\n-> material3 => androidx.compose.material3:material3\n-> activity => androidx.activity:activity-compose:1.9.3\n"
     let manifest = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n    <application android:label=\"" + clean + "\" android:theme=\"@android:style/Theme.Material.NoActionBar\">\n        <activity android:name=\".MainActivity\" android:exported=\"true\">\n            <intent-filter>\n                <action android:name=\"android.intent.action.MAIN\" />\n                <category android:name=\"android.intent.category.LAUNCHER\" />\n            </intent-filter>\n        </activity>\n    </application>\n</manifest>\n"
     let main_src = "use <os:android>\nuse <lang:kotlin>\n\npackage " + id + "\n\nimport android.os.Bundle\nimport androidx.activity.ComponentActivity\nimport androidx.activity.compose.setContent\nimport androidx.compose.material3.Text\n\nclass MainActivity : ComponentActivity() [\n    override fun onCreate(savedInstanceState: Bundle?) [\n        super.onCreate(savedInstanceState)\n        setContent [\n            Text(\"Hello from HackerScript\")\n        ]\n    ]\n]\n"
-    if not ag_write(path_join(dir.clone(), "Bit.hk"), hk) or not ag_write(path_join(dir.clone(), "app/src/main/AndroidManifest.xml"), manifest) or not ag_write(path_join(src, "MainActivity.hcs"), main_src) [
+    if not ag_write(path_join(dir.clone(), "Bit.hk"), hk) or not ag_write(path_join(dir.clone(), "AndroidManifest.xml"), manifest) or not ag_write(path_join(src, "main.hcs"), main_src) [
         end 1
     ]
-    if android_setup(dir.clone()) != 0 [
-        end 1
-    ]
-    log(ui_ok_tag("hackerc android:") + " nowy projekt w " + dir + " - buduj: hackerc build " + dir + "/app/src/main/hcs/MainActivity.hcs")
+    log(ui_ok_tag("hackerc android:") + " nowy projekt w " + dir + " (cmd/ + Bit.hk) - buduj: hackerc build " + dir)
     end 0
 ]
