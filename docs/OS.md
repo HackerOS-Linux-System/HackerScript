@@ -47,3 +47,7 @@ deklaruje wtedy, że wspiera **wszystkie** wymienione systemy.
 
 * Deklaracja jest **na poziomie projektu** — brak warunkowej kompilacji pojedynczych plików.
 * `hackerc` tylko zapisuje wskazówkę `target`; wybór `--target` w `cargo` należy do `bit`.
+
+## Zmiana: `use <os:windows>`
+
+Oznacza teraz program dla Windows pisany jako C# (docs/WINDOWS.md), a nie natywny build Rust.
