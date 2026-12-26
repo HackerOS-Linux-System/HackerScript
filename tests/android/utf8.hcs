@@ -1,0 +1,7 @@
+use <os:android>
+use <lang:kotlin>
+
+!! zażółć gęślą ───
+fun main() [
+    log("ą — ż")
+]
