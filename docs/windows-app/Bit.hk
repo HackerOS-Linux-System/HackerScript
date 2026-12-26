@@ -1,0 +1,8 @@
+[package]
+-> name => demo
+-> version => 1.0.0
+-> lang => HackerScript
+
+[windows]
+-> ui        => winforms
+-> installer => true
