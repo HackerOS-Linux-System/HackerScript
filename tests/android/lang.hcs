@@ -1,0 +1,174 @@
+use <os:android>
+use <lang:kotlin>
+
+package test.lang
+
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import kotlin.properties.Delegates
+
+@Target(AnnotationTarget.CLASS, AnnotationTarget.FUNCTION)
+annotation class Marker(val name: Str, val level: Int = 1)
+
+interface Greeter [
+    fun greet(who: Str = "swiat"): Str
+]
+
+open class Base(protected val prefix: Str) : Greeter [
+    override fun greet(who: Str): Str [
+        end "$prefix $who"
+    ]
+]
+
+@Marker(name = "x", level = 2)
+class Loud(prefix: Str) : Base(prefix) [
+    override fun greet(who: Str): Str = super.greet(who).uppercase()
+
+    var counter: Int = 0
+        private set
+
+    val doubled: Int
+        get() = counter * 2
+
+    fun bump() [
+        counter += 1
+    ]
+
+    companion object [
+        const val TAG = "Loud"
+        fun create() = Loud("hej")
+    ]
+]
+
+object Registry [
+    val items = mutableListOf<Str>()
+    val lazyName: Str by lazy [ "rej" + "estr" ]
+]
+
+struct Point [ x: Int, y: Int = 0 ]
+
+sealed class Shape [
+    data class Circle(val r: Double) : Shape()
+    object Empty : Shape()
+]
+
+enum Color [ RED, GREEN ]
+
+enum class Planet(val mass: Int) [
+    SMALL(1),
+    BIG(10);
+
+    fun describe() = "$name:$mass"
+]
+
+fun <T : Comparable<T>> List<T>.largest(): T? = this.maxOrNull()
+
+fun Str?.orDash(): Str = this ?: "-"
+
+fun area(s: Shape): Double = when s [
+    is Shape.Circle -> 3.0 * s.r * s.r
+    Shape.Empty -> 0.0
+]
+
+fun apply(x: Int, block: Int.() -> Int): Int = x.block()
+
+fun classify(n: Int) -> Str [
+    if n < 0 [
+        end "ujemna"
+    ] elif n == 0 [
+        end "zero"
+    ] else if n in 1..9 and not (n == 5) [
+        end "mala"
+    ]
+    end when [
+        n == 5 -> "piec"
+        else -> "duza"
+    ]
+]
+
+async fun slowDouble(n: Int) -> Int [
+    delay(5)
+    end n * 2
+]
+
+fun numbers(): Flow<Int> = flow [
+    for i in 1..3 [
+        emit(slowDouble(i))
+    ]
+]
+
+class Counter [
+    private val _state = MutableStateFlow(0)
+    val state: StateFlow<Int> = _state.asStateFlow()
+    var watched: Int by Delegates.observable(0) [ _, old, new ->
+        println("zmiana $old->$new")
+    ]
+
+    fun inc() [
+        _state.update [ it + 1 ]
+    ]
+]
+
+fun parse(s: Str): Int [
+    let value = try [
+        s.toInt()
+    ] catch e: NumberFormatException [
+        -1
+    ] finally [
+        Registry.items.add(s)
+    ]
+    end value
+]
+
+fun main() = runBlocking [
+    let l = Loud.create()
+    l.bump()
+    log(l.greet(), l.greet(who = "ty"), l.counter, l.doubled, Loud.TAG)
+    let p = Point(1)
+    val (px, py) = p.copy(y = 4)
+    log(p, px, py)
+    log(area(Shape.Circle(1.0)), area(Shape.Empty), Color.GREEN, Planet.BIG.describe())
+    log(listOf(3, 9, 2).largest(), (null as Str?).orDash())
+    log(apply(4) [ this * this ])
+    log(classify(-1), classify(0), classify(3), classify(5), classify(50))
+    let m = mapOf("a" to 1, "b" to 2)
+    for (k, v) in m [
+        log("$k=$v")
+    ]
+    m.forEach [ (k, v) -> log(k + v) ]
+    let total = listOf(1, 2, 3)
+        .filter [ it > 1 ]
+        .map [ n -> n * 10 ]
+        .sum()
+    log("suma ${total}")
+    let arr = intArrayOf(5, 6)
+    arr[0] += 1
+    log(arr[0] + arr[arr.size - 1])
+    let jobs = (1..3).map [ async [ slowDouble(it) ] ]
+    log(jobs.awaitAll().sum())
+    numbers()
+        .map [ it + 1 ]
+        .collect [ log("flow $it") ]
+    let c = Counter()
+    launch [ c.inc() ].join()
+    c.watched = 7
+    log(c.state.value, parse("12"), parse("zle"))
+    let maybe: Str? = Registry.lazyName
+    log(maybe?.length ?: 0, maybe.unwrap().first())
+    listOf(1, 2, 3).forEach each@[
+        if it == 2 [ end@each ]
+        log(it)
+    ]
+    let obj = object : Greeter [
+        override fun greet(who: Str) = "anon $who"
+    ]
+    log(obj.greet())
+    var i = 0
+    while i < 10 [
+        i++
+        if i == 3 [ continue ]
+        if i > 4 [ break ]
+    ]
+    do [ i-- ] while i > 0
+    log(i, Registry.items.size)
+]
