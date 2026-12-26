@@ -1,0 +1,624 @@
+struct BrResult [
+    ok: Bool,
+    code: Str,
+    message: Str,
+    line: Int,
+    col: Int
+]
+
+struct BrGen [
+    kinds: List<Str>,
+    texts: List<Str>,
+    pres: List<Str>,
+    nls: List<Bool>,
+    sps: List<Bool>,
+    lines: List<Int>,
+    cols: List<Int>,
+    mate: List<Int>,
+    swift: Bool,
+    error: Str,
+    error_line: Int,
+    error_col: Int
+]
+
+fun br_in(x: Str, set: Str) -> Bool [
+    if x == "" [
+        end false
+    ]
+    end str_contains(" " + set + " ", " " + x + " ")
+]
+
+fun br_newlines(s: Str) -> Int [
+    let n = 0
+    let i = 0
+    while i < s.len() [
+        if s.char_at(i) == "\n" [
+            n = n + 1
+        ]
+        i = i + 1
+    ]
+    end n
+]
+
+impl BrGen [
+    fun tx(self, i: Int) -> Str [
+        if i < 0 or i >= self.texts.len() [
+            end ""
+        ]
+        end self.texts[i].clone()
+    ]
+
+    fun fail(self, i: Int, message: Str) [
+        if self.error == "" [
+            self.error = message
+            self.error_line = self.lines[i]
+            self.error_col = self.cols[i]
+        ]
+    ]
+
+    !! Czy `[` na pozycji `i` otwiera blok (a nie indeks / literal kolekcji)?
+    !! `head` = naglowek deklaracji (`class A : B<T> [`), tam `>` nie jest operatorem.
+    fun is_block(self, i: Int, head: Bool) -> Bool [
+        if self.tx(i) != "[" or not self.sps[i] [
+            end false
+        ]
+        if i == 0 [
+            end true
+        ]
+        let p = self.tx(i - 1)
+        if br_in(p.clone(), "=>") [
+            end true
+        ]
+        if br_in(p.clone(), "= ( , : == != -> in end return [ + - * / && || ??") [
+            end false
+        ]
+        if not head and br_in(p, "< > <= >=") [
+            end false
+        ]
+        end true
+    ]
+
+    fun map(self, i: Int) -> Str [
+        let t = self.tx(i)
+        if self.kinds[i].clone() != "id" [
+            if t == "&" and self.tx(i + 1) == "&" or t == "|" and self.tx(i + 1) == "|" or t == "&&" or t == "||" [
+                self.fail(i, "uzyj `and` / `or` zamiast `&&` / `||`")
+            ]
+            end t
+        ]
+        if t == "closure" and self.tx(i + 1) == "[" [ end "" ]
+        if t == "and" [ end "&&" ]
+        if t == "or" [ end "||" ]
+        if t == "not" [ end "!" ]
+        if t == "Str" [
+            if self.swift [ end "String" ]
+            end "string"
+        ]
+        if t == "Int" [
+            if self.swift [ end "Int" ]
+            end "int"
+        ]
+        if t == "Bool" [
+            if self.swift [ end "Bool" ]
+            end "bool"
+        ]
+        if t == "Float" [
+            if self.swift [ end t ]
+            end "double"
+        ]
+        !! w Swifcie `List` to widok SwiftUI, wiec zostaje
+        if (t == "log" or t == "elog") and self.tx(i + 1) == "(" and self.tx(i - 1) != "." [
+            if self.swift [ end "print" ]
+            if t == "elog" [ end "System.Console.Error.WriteLine" ]
+            end "System.Console.WriteLine"
+        ]
+        end t
+    ]
+
+    !! wyrazenie [a, b): tokeny z oryginalnymi odstepami, bloki (lambdy) rekurencyjnie
+    fun expr(self, a: Int, b: Int, cls: Str) -> Str [
+        let out = ""
+        let i = a
+        while i < b [
+            if i > a and not (self.swift and self.tx(i - 1) == "not") [
+                out = out + self.pres[i].clone()
+            ]
+            if self.is_block(i, false) [
+                out = out + self.block(i, cls.clone())
+                i = self.mate[i] + 1
+                continue
+            ]
+            if self.tx(i) == "{" and i == a and a > 0 and self.nls[i] [
+                self.fail(i, "`{ }` - bloki zapisuje sie jako `[ ]`")
+            ]
+            out = out + self.map(i)
+            i = i + 1
+        ]
+        end out
+    ]
+
+    fun block(self, i: Int, cls: Str) -> Str [
+        let close = self.mate[i]
+        let body = self.stmts(i + 1, close, cls)
+        end "{" + body + self.pres[close].clone() + "}"
+    ]
+
+    fun joins(self, p: Int, k: Int) -> Bool [
+        if br_in(self.tx(p), "+ - * / % = == != <= >= && || . , ?. ?: ?? : -> => += -= *= /= and or not < & |") [
+            end true
+        ]
+        if self.tx(p) == ">" and self.tx(p - 1) == "=" [
+            end true
+        ]
+        end br_in(self.tx(k), ". ?. && || ? : ?? and or => ==")
+    ]
+
+    !! czy [s, k) to sam atrybut `@X` / `@X(...)` (nalezy do nastepnej linii)
+    fun only_attr(self, s: Int, k: Int) -> Bool [
+        if self.tx(s) != "@" [
+            end false
+        ]
+        let e = s + 2
+        while self.tx(e) == "." [
+            e = e + 2
+        ]
+        if self.tx(e) == "(" [
+            e = self.mate[e] + 1
+        ]
+        end e == k
+    ]
+
+    fun stmt_end(self, i: Int, b: Int) -> Int [
+        let k = i
+        let first = i
+        while k < b [
+            if k > i and self.nls[k] and not self.joins(k - 1, k) [
+                if self.only_attr(first, k) [
+                    first = k
+                ] else [
+                    break
+                ]
+            ]
+            if k > i and self.tx(k - 1) == "]" and br_in(self.tx(k), "elif else catch finally") [
+                break
+            ]
+            if self.mate[k] > k [
+                k = self.mate[k] + 1
+            ] else [
+                k = k + 1
+            ]
+        ]
+        end k
+    ]
+
+    fun stmts(self, a: Int, b: Int, cls: Str) -> Str [
+        let out = ""
+        let i = a
+        while i < b and self.error == "" [
+            let k = self.stmt_end(i, b)
+            out = out + self.pres[i].clone() + self.stmt(i, k, cls.clone())
+            i = k
+        ]
+        end out
+    ]
+
+    !! uzupelnia zgubione nowe linie, zeby numery linii sie zgadzaly
+    fun pad(self, made: Str, a: Int, b: Int) -> Str [
+        let want = 0
+        let i = a + 1
+        while i < b [
+            want = want + br_newlines(self.pres[i].clone())
+            i = i + 1
+        ]
+        let out = made.clone()
+        let have = br_newlines(made)
+        while have < want [
+            out = out + "\n"
+            have = have + 1
+        ]
+        end out
+    ]
+
+    !! pozycja pierwszego `what` w [a, b) poza nawiasami, albo b
+    fun find(self, a: Int, b: Int, what: Str) -> Int [
+        let i = a
+        let angle = 0
+        while i < b [
+            let t = self.tx(i)
+            if t == what and angle == 0 [
+                end i
+            ]
+            if t == "<" [ angle = angle + 1 ]
+            if t == ">" and angle > 0 and self.tx(i - 1) != "-" [ angle = angle - 1 ]
+            if self.mate[i] > i [
+                i = self.mate[i] + 1
+            ] else [
+                i = i + 1
+            ]
+        ]
+        end b
+    ]
+
+    fun stmt(self, a: Int, b: Int, cls: Str) -> Str [
+        let i = a
+        let mods = ""
+        let is_async = false
+        while i < b and (br_in(self.tx(i), "public private protected internal static override virtual abstract sealed readonly partial async open final fileprivate mutating weak lazy unowned nonisolated convenience required indirect") or self.tx(i) == "@") [
+            if self.tx(i) == "@" [
+                let e = i + 2
+                while self.tx(e) == "." [
+                    e = e + 2
+                ]
+                let has_args = self.tx(e) == "(" and not self.sps[e]
+                if has_args [
+                    e = self.mate[e] + 1
+                ]
+                if self.swift [
+                    mods = mods + "@" + self.expr(i + 1, e, cls.clone())
+                ] else [
+                    mods = mods + "[" + self.expr(i + 1, e, cls.clone()) + "]"
+                ]
+                if e < b [
+                    mods = mods + self.pres[e].clone()
+                    if self.pres[e].clone() == "" [ mods = mods + " " ]
+                ]
+                i = e
+                continue
+            ]
+            if self.tx(i) == "async" [
+                is_async = true
+            ]
+            if self.tx(i) != "async" or not self.swift [
+                mods = mods + self.tx(i) + " "
+            ]
+            i = i + 1
+        ]
+        if i >= b [
+            end mods
+        ]
+        let kw = self.tx(i)
+        let last = b - 1
+        let body = b
+        if self.tx(last) == "]" [
+            let j = i
+            while j < b [
+                if self.mate[j] == last and self.is_block(j, br_in(kw.clone(), "class struct interface enum namespace fun init extension protocol")) [
+                    body = j
+                ]
+                j = j + 1
+            ]
+        ]
+
+        if kw == "use" or kw == "using" and self.tx(i + 1) == "<" [
+            end self.pad("", a, b)
+        ]
+        if kw == "{" [
+            self.fail(i, "`{ }` - bloki zapisuje sie jako `[ ]`")
+            end ""
+        ]
+        if br_in(kw.clone(), "class struct interface enum namespace extension protocol record") [
+            let name = self.tx(i + 1)
+            if body == b [
+                if kw == "namespace" [
+                    end mods + self.expr(i, b, cls) + ";"
+                ]
+                end mods + self.expr(i, b, cls)
+            ]
+            let head = mods + self.expr(i, body, cls.clone()) + self.pres[body].clone()
+            if kw == "enum" and not self.swift [
+                end head + "{" + self.expr(body + 1, self.mate[body], cls) + self.pres[self.mate[body]].clone() + "}"
+            ]
+            end head + self.block(body, name)
+        ]
+        if kw == "fun" [
+            end self.func(a, b, i, body, mods, is_async, cls)
+        ]
+        if kw == "init" and self.tx(i + 1) == "(" and not self.swift [
+            let close = self.mate[i + 1]
+            let head = mods
+            if self.swift [
+                head = head + "init(" + self.expr(i + 2, close, cls.clone()) + ")"
+            ] else [
+                head = head + cls.clone() + "(" + self.params(i + 2, close, cls.clone()) + ")"
+            ]
+            if body < b [
+                head = self.pad(head, a, body) + " " + self.block(body, cls)
+            ]
+            end head
+        ]
+        if br_in(kw.clone(), "if elif while for match switch catch") and body < b [
+            let lead = kw.clone()
+            let start = i + 1
+            if kw == "elif" [ lead = "else if" ]
+            if kw == "match" [ lead = "switch" ]
+            if kw == "for" and not self.swift [ lead = "foreach" ]
+            let cond = self.expr(start, body, cls.clone())
+            let head = lead + " "
+            if not self.swift [
+                if kw == "for" [
+                    head = head + "(var " + cond + ")"
+                ] elif kw == "catch" [
+                    if start < body [
+                        head = head + "(" + self.expr(start + 2, body, cls.clone()) + " " + self.tx(start) + ")"
+                    ]
+                ] else [
+                    head = head + "(" + cond + ")"
+                ]
+            ] else [
+                if kw == "catch" and self.tx(start + 1) == ":" [
+                    head = lead
+                    if start < body [
+                        head = head + " let " + self.tx(start) + " as " + self.expr(start + 2, body, cls.clone())
+                    ]
+                ] else [
+                    head = head + cond
+                ]
+            ]
+            head = self.pad(mods + head, a, body) + " "
+            if kw == "match" [
+                end head + self.arms(body, cls)
+            ]
+            end head + self.block(body, cls)
+        ]
+        if kw == "else" and self.tx(i + 1) == "if" and body < b [
+            let rest = self.stmt(i + 1, b, cls)
+            end "else " + rest
+        ]
+        if kw == "try" and body == i + 1 [
+            let t = "try"
+            if self.swift [ t = "do" ]
+            end t + " " + self.block(body, cls)
+        ]
+
+        let semi = ";"
+        if self.swift [ semi = "" ]
+        if kw == "end" [
+            if b == i + 1 [
+                end "return" + semi
+            ]
+            end "return " + self.expr(i + 1, b, cls) + semi
+        ]
+        let decl = kw == "let" or kw == "const"
+        let start = i
+        if decl [ start = i + 1 ]
+        let field = not self.swift and not decl and kw != "prop" and self.kinds[i].clone() == "id" and self.tx(i + 1) == ":" and cls != ""
+        if kw == "prop" and self.tx(i + 2) == ":" [
+            let ty = self.expr(i + 3, b, cls.clone())
+            if self.swift [
+                end mods + "var " + self.tx(i + 1) + ": " + ty
+            ]
+            end mods + ty + " " + self.tx(i + 1) + " { get; set; }"
+        ]
+        if decl or field [
+            if self.swift [
+                let word = ""
+                if kw == "let" [ word = "var " ]
+                if kw == "const" [ word = "let " ]
+                if field [ word = "var " ]
+                end mods + word + self.expr(start, b, cls)
+            ]
+            let name = self.tx(start)
+            let eq = self.find(start + 1, b, "=")
+            let ty = "var"
+            if self.tx(start + 1) == ":" [
+                ty = self.expr(start + 2, eq, cls.clone())
+            ]
+            let out = mods.clone()
+            if kw == "const" [ out = out + "const " ]
+            out = out + ty + " " + name
+            if eq < b [
+                out = out + " = " + self.expr(eq + 1, b, cls)
+            ]
+            end self.pad(out, a, eq + 1) + ";"
+        ]
+
+        let code = mods + self.expr(i, b, cls)
+        if self.swift [
+            end code
+        ]
+        if body < b and self.find(i, body, "=") == body and self.find(i, body, "=>") == body [
+            end code
+        ]
+        if kw == "else" or kw == "finally" [
+            end code
+        ]
+        end code + semi
+    ]
+
+    fun params(self, a: Int, b: Int, cls: Str) -> Str [
+        let out: List<Str> = []
+        let i = a
+        while i < b [
+            let comma = self.find(i, b, ",")
+            let colon = self.find(i, comma, ":")
+            if colon == comma [
+                out.push(self.expr(i, comma, cls.clone()))
+            ] else [
+                let eq = self.find(colon + 1, comma, "=")
+                let p = self.expr(colon + 1, eq, cls.clone()) + " " + self.expr(i, colon, cls.clone())
+                if eq < comma [
+                    p = p + " = " + self.expr(eq + 1, comma, cls.clone())
+                ]
+                out.push(p)
+            ]
+            i = comma + 1
+        ]
+        end str_join(out, ", ")
+    ]
+
+    fun func(self, a: Int, b: Int, i: Int, body: Int, mods: Str, is_async: Bool, cls: Str) -> Str [
+        let open = i + 2
+        while open < body and self.tx(open) != "(" [
+            open = open + 1
+        ]
+        if open >= body [
+            self.fail(i, "oczekiwano `fun nazwa(...)`")
+            end ""
+        ]
+        let close = self.mate[open]
+        let name = self.tx(i + 1)
+        let generics = self.expr(i + 2, open, cls.clone())
+        let ret = ""
+        let r = close + 1
+        let arrow = self.find(r, body, "->")
+        let effects = ""
+        if arrow < body [
+            ret = self.expr(arrow + 1, body, cls.clone())
+        ]
+        let e = r
+        while e < arrow [
+            effects = effects + " " + self.tx(e)
+            e = e + 1
+        ]
+        let head = mods.clone()
+        if self.swift [
+            head = head + "func " + name + generics + "(" + self.expr(open + 1, close, cls.clone()) + ")"
+            if is_async [ head = head + " async" ]
+            head = head + effects
+            if ret != "" [ head = head + " -> " + ret ]
+        ] else [
+            if ret == "" [
+                ret = "void"
+                if is_async [ ret = "System.Threading.Tasks.Task" ]
+            ] elif is_async and not str_contains(ret.clone(), "Task") [
+                ret = "System.Threading.Tasks.Task<" + ret + ">"
+            ]
+            if name == "main" [
+                name = "Main"
+                if not str_contains(head.clone(), "static ") [ head = head + "static " ]
+            ]
+            if cls == "" and not str_contains(mods.clone(), "static ") and name != "Main" [
+                head = head + "static "
+            ]
+            head = head + ret + " " + name + generics + "(" + self.params(open + 1, close, cls.clone()) + ")"
+        ]
+        if body == b [
+            if self.swift [ end head ]
+            end head + ";"
+        ]
+        end self.pad(head, a, body) + " " + self.block(body, cls)
+    ]
+
+    !! `match x [ wzor -> [ ... ] _ -> wyrazenie ]` -> switch
+    fun arms(self, open: Int, cls: Str) -> Str [
+        let close = self.mate[open]
+        let out = "{"
+        let i = open + 1
+        while i < close and self.error == "" [
+            let arrow = self.find(i, close, "->")
+            if arrow == close [
+                self.fail(i, "w `match` oczekiwano `wzor -> wynik`")
+                break
+            ]
+            let pat = self.expr(i, arrow, cls.clone())
+            let label = "case " + pat
+            if pat == "_" [ label = "default" ]
+            let k = arrow + 1
+            let inner = ""
+            if self.tx(k) == "[" [
+                let e = self.mate[k]
+                inner = self.stmts(k + 1, e, cls.clone())
+                k = e + 1
+            ] else [
+                let j = k
+                while j < close [
+                    if j > k and self.nls[j] [
+                        break
+                    ]
+                    if self.mate[j] > j [
+                        j = self.mate[j] + 1
+                    ] else [
+                        j = j + 1
+                    ]
+                ]
+                inner = " " + self.stmt(k, j, cls.clone())
+                k = j
+            ]
+            out = out + self.pres[i].clone() + label + ":"
+            if self.swift [
+                if str_trim(inner.clone()) == "" [ inner = " break" ]
+                out = out + inner
+            ] else [
+                out = out + " {" + inner + " } break;"
+            ]
+            i = k
+        ]
+        end out + self.pres[close].clone() + "}"
+    ]
+]
+
+fun br_translate(source: Str, swift: Bool) -> BrResult [
+    let t = an_lex_ex(source, true)
+    if t.error != "" [
+        end BrResult(false, "", t.error.clone(), t.error_line, t.error_col)
+    ]
+    let n = t.texts.len() - 1
+    let mate: List<Int> = []
+    let stack: List<Int> = []
+    let i = 0
+    while i <= n [
+        mate.push(-1)
+        i = i + 1
+    ]
+    i = 0
+    while i < n [
+        let x: Str = t.texts[i].clone()
+        if x == "(" or x == "[" or x == "{" [
+            stack.push(i)
+        ] elif x == ")" or x == "]" or x == "}" [
+            let want = "("
+            if x == "]" [ want = "[" ]
+            if x == "}" [ want = "{" ]
+            if stack.len() == 0 or t.texts[stack[stack.len() - 1]].clone() != want [
+                end BrResult(false, "", "niesparowany `" + x + "`", t.lines[i], t.cols[i])
+            ]
+            let o = stack[stack.len() - 1]
+            mate[o] = i
+            let rest: List<Int> = []
+            let k = 0
+            while k < stack.len() - 1 [
+                rest.push(stack[k])
+                k = k + 1
+            ]
+            stack = rest
+        ]
+        i = i + 1
+    ]
+    if stack.len() > 0 [
+        let o = stack[stack.len() - 1]
+        end BrResult(false, "", "niezamkniety `" + t.texts[o].clone() + "`", t.lines[o], t.cols[o])
+    ]
+    let g = BrGen(t.kinds.clone(), t.texts.clone(), t.pres.clone(), t.nls.clone(), t.sps.clone(), t.lines.clone(), t.cols.clone(), mate, swift, "", 0, 0)
+
+    let out = ""
+    if swift [
+        out = g.stmts(0, n, "")
+    ] else [
+        !! funkcje najwyzszego poziomu musza w C# lezec w klasie: `HcsGlobals`
+        let s = 0
+        while s < n and g.error == "" [
+            let k = g.stmt_end(s, n)
+            let top_fun = false
+            let j = s
+            while j < k and j < s + 16 [
+                if g.tx(j) == "fun" [
+                    top_fun = true
+                ]
+                if br_in(g.tx(j), "class struct interface record namespace") [
+                    break
+                ]
+                j = j + 1
+            ]
+            let one = g.stmt(s, k, "")
+            if top_fun [
+                one = "public static partial class HcsGlobals { " + one + " }"
+            ]
+            out = out + g.pres[s].clone() + one
+            s = k
+        ]
+    ]
+    if g.error != "" [
+        end BrResult(false, "", g.error.clone(), g.error_line, g.error_col)
+    ]
+    end BrResult(true, out + g.pres[n].clone() + "\n", "", 0, 0)
+]
