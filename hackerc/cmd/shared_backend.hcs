@@ -1,0 +1,488 @@
+fun sh_is_shared(source: Str) -> Bool [
+    end an_has(br_uses(source), "lang:shared")
+]
+
+!!! Nazwy struktur (do konstruktorow `P(a: 1)`).
+fun sh_structs(sources: List<Str>) -> List<Str> [
+    let names: List<Str> = []
+    let i = 0
+    while i < sources.len() [
+        let t = an_lex_ex(sources[i].clone(), true)
+        let k = 0
+        while k + 1 < t.texts.len() [
+            if t.texts[k].clone() == "struct" [
+                names.push(t.texts[k + 1].clone())
+            ]
+            k = k + 1
+        ]
+        i = i + 1
+    ]
+    end names
+]
+
+!!! `target`: "kotlin" | "swift" | "csharp". `none()` = blad (wypisany).
+fun sh_to_dialect(path: Str, source: Str, structs: List<Str>, target: Str, package: Str) -> Option<Str> [
+    let t = an_lex_ex(source, true)
+    if t.error != "" [
+        elog(path + ":" + t.error_line.to_string() + ": error[shared]: " + t.error.clone())
+        end none()
+    ]
+    let out: List<Str> = []
+    let n = t.texts.len()
+    let closers: List<Str> = []
+    let locals: List<Str> = []
+    let error = ""
+    let error_line = 0
+    let i = 0
+    while i < n [
+        let x: Str = t.texts[i].clone()
+        let pre: Str = sw_pre(t.pres[i].clone())
+        let prev = ""
+        if i > 0 [
+            prev = t.texts[i - 1].clone()
+        ]
+        let nx = ""
+        if i + 1 < n [
+            nx = t.texts[i + 1].clone()
+        ]
+        let nx2 = ""
+        if i + 2 < n [
+            nx2 = t.texts[i + 2].clone()
+        ]
+        let emit = x.clone()
+        if x == "use" and nx == "<" [
+            !! `use <lang:shared>` -> naglowek celu (w tej samej linii dla Swift/C#)
+            while i + 1 < n and t.texts[i].clone() != ">" [
+                i = i + 1
+            ]
+            if target == "kotlin" [
+                out.push(pre + "use <os:android>\nuse <lang:kotlin>\npackage " + package.clone())
+            ] elif target == "swift" [
+                out.push(pre + "use <lang:swift>")
+            ] else [
+                out.push(pre + "use <lang:c#>")
+            ]
+            i = i + 1
+            continue
+        ]
+        if x == "struct" [
+            let name = nx.clone()
+            let fields: List<Str> = []
+            let j = i + 3
+            while j + 2 < n and t.texts[j].clone() != "]" [
+                let fname: Str = t.texts[j].clone()
+                if t.texts[j + 1].clone() != ":" [
+                    error = "pole struktury to `nazwa: Typ`"
+                    error_line = t.lines[j]
+                    break
+                ]
+                !! typ: do konca linii
+                let ty = ""
+                let k = j + 2
+                while k < n and not t.nls[k] and t.texts[k].clone() != "]" and t.texts[k].clone() != "," [
+                    ty = ty + t.texts[k].clone()
+                    k = k + 1
+                ]
+                if k < n and t.texts[k].clone() == "," [
+                    k = k + 1
+                ]
+                fields.push(sh_field(fname, ty, target.clone()))
+                j = k
+            ]
+            let body = ""
+            if target == "kotlin" [
+                body = "data class " + name + "(" + str_join(fields, ", ") + ")"
+            ] elif target == "swift" [
+                body = "struct " + name + ": Equatable [ " + str_join(fields, "; ") + " ]"
+            ] else [
+                body = "public record " + name + "(" + str_join(fields, ", ") + ") [ ]"
+            ]
+            !! zachowujemy liczbe linii
+            let nl = 0
+            let q = i + 1
+            while q <= j and q < n [
+                nl = nl + br_newlines(t.pres[q].clone())
+                q = q + 1
+            ]
+            if target == "swift" [
+                body = str_join(str_split(body, "; "), " ")
+                if fields.len() > 1 [
+                    body = "struct " + name + ": Equatable [\n" + str_join(fields, "\n") + "\n]"
+                    nl = nl - fields.len() - 1
+                ]
+            ]
+            while nl > 0 [
+                body = body + "\n"
+                nl = nl - 1
+            ]
+            out.push(pre + body)
+            i = j + 1
+            continue
+        ]
+        if x == "enum" [
+            if target == "kotlin" [
+                emit = "enum class"
+            ] elif target == "csharp" [
+                emit = "public enum"
+            ] else [
+                out.push(pre + "enum " + nx + ": Equatable [ case")
+                i = i + 3
+                continue
+            ]
+        ] elif x == "fun" [
+            locals = []
+            if target == "csharp" [
+                emit = "public fun"
+            ]
+        ] elif x == "->" and target == "kotlin" [
+            emit = ":"
+            pre = ""
+        ] elif x == "Str" and target == "kotlin" [
+            emit = "String"
+        ] elif x == "Float" and target == "kotlin" [
+            emit = "Double"
+        ] elif x == "Float" and target == "swift" [
+            emit = "Double"
+        ] elif x == "List" and nx == "<" [
+            if target == "kotlin" [
+                emit = "MutableList"
+            ] elif target == "swift" [
+                !! List<List<T>> -> [[T]]
+                out.push(pre)
+                out.push("[")
+                closers.push("]")
+                i = i + 2
+                continue
+            ]
+        ] elif x == ">" and target == "swift" and closers.len() > 0 and prev != "-" [
+            emit = "]"
+            closers = sh_pop(closers.clone())
+        ] elif x == "const" and target == "kotlin" [
+            emit = "val"
+        ] elif x == "const" and target == "csharp" [
+            emit = "let"
+        ] elif x == "let" or x == "const" [
+            emit = x.clone()
+        ] elif x == "null" and target == "swift" [
+            emit = "nil"
+        ] elif x == "??" or (x == "?" and nx == "?") [
+            if target == "kotlin" [
+                emit = "?:"
+                if x == "?" [
+                    i = i + 1
+                ]
+            ]
+        ] elif t.kinds[i].clone() == "str" [
+            if str_contains(x.clone(), "\\(") [
+                error = "interpolacja nie jest przenosna - uzyj `+` i `str_of(...)`"
+                error_line = t.lines[i]
+            ]
+            if target == "kotlin" [
+                emit = str_join(str_split(x.clone(), "$"), "\\$")
+            ]
+        ] elif x == "list_push" and nx == "(" [
+            if not an_has(locals.clone(), nx2.clone()) [
+                error = "`list_push` dziala tylko na liscie zadeklarowanej w tej funkcji przez `let` (Swift kopiuje listy)"
+                error_line = t.lines[i]
+            ]
+            let add = "add"
+            if target == "swift" [
+                add = "append"
+            ] elif target == "csharp" [
+                add = "Add"
+            ]
+            out.push(pre + nx2 + "." + add + "(")
+            i = i + 4
+            continue
+        ] elif x == "[" and br_in(prev.clone(), "= ( , : end") [
+            !! literal listy
+            let depth = 1
+            let j = i + 1
+            while j < n and depth > 0 [
+                if t.texts[j].clone() == "[" [
+                    depth = depth + 1
+                ]
+                if t.texts[j].clone() == "]" [
+                    depth = depth - 1
+                ]
+                j = j + 1
+            ]
+            if target != "swift" [
+                let inner = ""
+                let k = i + 1
+                while k < j - 1 [
+                    let piece: Str = t.texts[k].clone()
+                    if piece == "[" or (t.kinds[k].clone() == "id" and t.texts[k + 1].clone() == "(" and an_has(structs.clone(), piece.clone())) [
+                        error = "w literale listy dozwolone sa wartosci proste; obiekty dodawaj przez `list_push`"
+                        error_line = t.lines[k]
+                    ]
+                    inner = inner + t.pres[k].clone() + piece
+                    k = k + 1
+                ]
+                if target == "kotlin" [
+                    out.push(pre + "mutableListOf(" + inner + ")")
+                ] elif str_trim(inner.clone()) == "" [
+                    out.push(pre + "new()")
+                ] else [
+                    out.push(pre + "new() { " + inner + " }")
+                ]
+                i = j
+                continue
+            ]
+        ] elif an_has(structs.clone(), x.clone()) and nx == "(" and prev != "class" and prev != "record" [
+            if target == "csharp" [
+                emit = "new " + x
+            ]
+        ] elif x == ":" and target == "kotlin" and i >= 2 and (prev != "" and nx != "") and sh_in_call(t.texts.clone(), i, structs.clone()) [
+            emit = " ="
+        ]
+        if t.kinds[i].clone() == "id" and (br_in(prev.clone(), "let const fun struct") or nx == ":") and br_in(x.clone(), "out ref object base string int bool double val var in is as default case switch new lock event params delegate internal fixed checked operator where repeat self inout guard defer typealias package func when data this class protocol extension public private static readonly void char float long decimal byte yield throw try catch Type") [
+            error = "`" + x + "` to slowo zastrzezone w Kotlinie, Swifcie albo C# - zmien nazwe"
+            error_line = t.lines[i]
+        ]
+        if (prev == "let" or prev == "const") and t.kinds[i].clone() == "id" [
+            locals.push(x.clone())
+            !! `let b = a` wspoldzieli liste w Kotlinie/C#, a kopiuje w Swifcie
+            let eq = i + 1
+            while eq < n and t.texts[eq].clone() != "=" and not t.nls[eq] [
+                eq = eq + 1
+            ]
+            if eq + 1 < n and t.texts[eq].clone() == "=" and t.kinds[eq + 1].clone() == "id" and (eq + 2 >= n or t.nls[eq + 2]) and an_has(locals.clone(), t.texts[eq + 1].clone()) [
+                locals = sh_pop(locals.clone())
+            ]
+        ]
+        !! Swift: parametry bez etykiet, zeby wywolania byly pozycyjne
+        if target == "swift" and t.kinds[i].clone() == "id" and nx == ":" and (prev == "(" or prev == ",") and sh_in_params(t.texts.clone(), i) [
+            emit = "_ " + emit
+        ]
+        out.push(pre + emit)
+        i = i + 1
+    ]
+    if error != "" [
+        elog(path + ":" + error_line.to_string() + ": " + c_red("error[shared]:") + " " + error)
+        end none()
+    ]
+    end some(str_join(out, ""))
+]
+
+fun sh_pop(xs: List<Str>) -> List<Str> [
+    let out: List<Str> = []
+    let i = 0
+    while i + 1 < xs.len() [
+        out.push(xs[i].clone())
+        i = i + 1
+    ]
+    end out
+]
+
+!!! Indeks `(`, ktory obejmuje pozycje `i`, albo -1.
+fun sh_open(texts: List<Str>, i: Int) -> Int [
+    let depth = 0
+    let k = i - 1
+    while k >= 0 [
+        let x: Str = texts[k].clone()
+        if x == ")" or x == "]" [
+            depth = depth + 1
+        ]
+        if x == "(" or x == "[" [
+            if depth == 0 [
+                if x == "(" [
+                    end k
+                ]
+                end 0 - 1
+            ]
+            depth = depth - 1
+        ]
+        k = k - 1
+    ]
+    end 0 - 1
+]
+
+fun sh_in_call(texts: List<Str>, i: Int, structs: List<Str>) -> Bool [
+    let o = sh_open(texts.clone(), i)
+    end o > 0 and an_has(structs, texts[o - 1].clone())
+]
+
+!!! `fun nazwa(` albo `fun nazwa<T>(`
+fun sh_in_params(texts: List<Str>, i: Int) -> Bool [
+    let o = sh_open(texts.clone(), i)
+    end o >= 2 and (texts[o - 2].clone() == "fun" or texts[o - 1].clone() == ">")
+]
+
+fun sh_field(name: Str, ty: Str, target: Str) -> Str [
+    let kind = sh_type(ty, target.clone())
+    if target == "kotlin" [
+        end "val " + name + ": " + kind
+    ]
+    if target == "swift" [
+        end "const " + name + ": " + kind
+    ]
+    end kind + " " + name
+]
+
+fun sh_type(ty: Str, target: Str) -> Str [
+    if str_ends_with(ty.clone(), "?") [
+        end sh_type(ty.slice(0, ty.len() - 1), target) + "?"
+    ]
+    if str_starts_with(ty.clone(), "List<") [
+        let inner = sh_type(ty.slice(5, ty.len() - 1), target.clone())
+        if target == "swift" [
+            end "[" + inner + "]"
+        ]
+        if target == "kotlin" [
+            end "MutableList<" + inner + ">"
+        ]
+        end "List<" + inner + ">"
+    ]
+    if ty == "Str" [
+        if target == "csharp" [ end "string" ]
+        end "String"
+    ]
+    if ty == "Int" [
+        if target == "csharp" [ end "int" ]
+        end "Int"
+    ]
+    if ty == "Bool" [
+        if target == "csharp" [ end "bool" ]
+        if target == "kotlin" [ end "Boolean" ]
+        end "Bool"
+    ]
+    if ty == "Float" [
+        if target == "csharp" [ end "double" ]
+        end "Double"
+    ]
+    end ty
+]
+
+!!! Funkcje wspolne `str_*`, `list_*`, `range` dla kazdego celu.
+fun sh_runtime(target: Str, package: Str) -> Str [
+    if target == "kotlin" [
+        end "package " + package + "\n\nfun str_len(s: String): Int = s.length\nfun str_trim(s: String): String = s.trim()\nfun str_contains(s: String, p: String): Boolean = s.contains(p)\nfun str_starts_with(s: String, p: String): Boolean = s.startsWith(p)\nfun str_ends_with(s: String, p: String): Boolean = s.endsWith(p)\nfun str_replace(s: String, a: String, b: String): String = s.replace(a, b)\nfun str_split(s: String, p: String): MutableList<String> = s.split(p).toMutableList()\nfun str_join(l: List<String>, p: String): String = l.joinToString(p)\nfun str_index_of(s: String, p: String, from: Int): Int = s.indexOf(p, from)\nfun str_slice(s: String, a: Int, b: Int): String = s.substring(a, b)\nfun str_lower(s: String): String = s.lowercase()\nfun str_of(v: Any): String = v.toString()\nfun int_of(s: String): Int? = s.trim().toIntOrNull()\nfun <T> list_len(l: List<T>): Int = l.size\nfun range(a: Int, b: Int): MutableList<Int> = (a until b).toMutableList()\n"
+    ]
+    if target == "swift" [
+        end "import Foundation\n\nfunc str_len(_ s: String) -> Int { s.utf16.count }\nfunc str_trim(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }\nfunc str_contains(_ s: String, _ p: String) -> Bool { p.isEmpty || s.range(of: p, options: .literal) != nil }\nfunc str_starts_with(_ s: String, _ p: String) -> Bool { s.utf16.starts(with: p.utf16) }\nfunc str_ends_with(_ s: String, _ p: String) -> Bool { s.utf16.reversed().starts(with: p.utf16.reversed()) }\nfunc str_replace(_ s: String, _ a: String, _ b: String) -> String { s.replacingOccurrences(of: a, with: b, options: .literal) }\nfunc str_split(_ s: String, _ p: String) -> [String] { s.components(separatedBy: p) }\nfunc str_join(_ l: [String], _ p: String) -> String { l.joined(separator: p) }\nfunc str_index_of(_ s: String, _ p: String, _ from: Int) -> Int { let n = s as NSString; let r = n.range(of: p, options: .literal, range: NSRange(location: from, length: n.length - from)); return r.location == NSNotFound ? -1 : r.location }\nfunc str_slice(_ s: String, _ a: Int, _ b: Int) -> String { (s as NSString).substring(with: NSRange(location: a, length: b - a)) }\nfunc str_lower(_ s: String) -> String { s.lowercased() }\nfunc str_of<T>(_ v: T) -> String { \"\\(v)\" }\nfunc int_of(_ s: String) -> Int? { Int(str_trim(s)) }\nfunc list_len<T>(_ l: [T]) -> Int { l.count }\nfunc range(_ a: Int, _ b: Int) -> [Int] { a < b ? Array(a..<b) : [] }\n"
+    ]
+    end "global using System;\nglobal using System.Collections.Generic;\nglobal using System.Linq;\n\npublic static partial class HcsGlobals {\n    public static int str_len(string s) => s.Length;\n    public static string str_trim(string s) => s.Trim();\n    public static bool str_contains(string s, string p) => s.Contains(p, StringComparison.Ordinal);\n    public static bool str_starts_with(string s, string p) => s.StartsWith(p, StringComparison.Ordinal);\n    public static bool str_ends_with(string s, string p) => s.EndsWith(p, StringComparison.Ordinal);\n    public static string str_replace(string s, string a, string b) => s.Replace(a, b);\n    public static List<string> str_split(string s, string p) => s.Split(p).ToList();\n    public static string str_join(List<string> l, string p) => string.Join(p, l);\n    public static int str_index_of(string s, string p, int from) => s.IndexOf(p, from, StringComparison.Ordinal);\n    public static string str_slice(string s, int a, int b) => s.Substring(a, b - a);\n    public static string str_lower(string s) => s.ToLowerInvariant();\n    public static string str_of(object v) => v is bool b ? (b ? \"true\" : \"false\") : Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture) ?? \"\";\n    public static int? int_of(string s) => int.TryParse(s.Trim(), out var n) ? n : null;\n    public static int list_len<T>(List<T> l) => l.Count;\n    public static List<int> range(int a, int b) => Enumerable.Range(a, Math.Max(0, b - a)).ToList();\n}\n"
+]
+
+!!! Katalog z `[shared] -> path => ...` w Bit.hk ("" gdy brak).
+fun sh_dir(root: Str) -> Str [
+    let p = ag_get(ag_hk_section(ag_read(path_join(root.clone(), "Bit.hk")), "shared"), "path", "")
+    if p == "" [
+        end ""
+    ]
+    end inc_clean(path_join(an_absolute(root), p))
+]
+
+fun sh_package(root: Str) -> Str [
+    let hk = ag_read(path_join(root, "Bit.hk"))
+    let id = ag_get(ag_hk_section(hk.clone(), "android"), "application-id", "hcs")
+    end ag_get(ag_hk_section(hk, "shared"), "package", id + ".shared")
+]
+
+fun sh_sources(files: List<Str>) -> List<Str> [
+    let out: List<Str> = []
+    let i = 0
+    while i < files.len() [
+        out.push(an_source(files[i].clone()))
+        i = i + 1
+    ]
+    end out
+]
+
+fun sh_base(path: Str) -> Str [
+    let parts = str_split(path, "/")
+    let base: Str = parts[parts.len() - 1].clone()
+    end base.slice(0, base.len() - 4)
+]
+
+!!! Android: wspolne pliki -> dialekt Kotlin w drzewie Gradle.
+fun sh_emit_android(root: Str, hcs_dir: Str) -> Bool [
+    let dir = sh_dir(root.clone())
+    if dir == "" [
+        end true
+    ]
+    let files = an_collect(dir.clone(), [])
+    if files.len() == 0 [
+        elog(c_red("hackerc:") + " [shared]: brak plikow .hcs w " + dir)
+        end false
+    ]
+    let package = sh_package(root)
+    let structs = sh_structs(sh_sources(files.clone()))
+    let ok = an_write(path_join(hcs_dir.clone(), "shared_hcs/_runtime.hcs"), "use <os:android>\nuse <lang:kotlin>\n" + sh_runtime("kotlin", package.clone()))
+    let i = 0
+    while i < files.len() [
+        let f: Str = files[i].clone()
+        match sh_to_dialect(f.clone(), an_source(f.clone()), structs.clone(), "kotlin", package.clone()) [
+            Some(code) -> [
+                ok = an_write(path_join(hcs_dir.clone(), "shared_hcs/" + sh_base(f) + ".hcs"), code) and ok
+            ]
+            None -> [
+                ok = false
+            ]
+        ]
+        i = i + 1
+    ]
+    end ok
+]
+
+!!! `hackerc shared <plik|katalog> --target kotlin|swift|csharp -o <katalog>`
+fun cmd_shared(src: Str, target: Str, out: Str) -> Int [
+    if not br_in(target.clone(), "kotlin swift csharp") or out == "" or src == "" [
+        elog("hackerc shared <plik|katalog> --target kotlin|swift|csharp -o <katalog>")
+        end 1
+    ]
+    let files = br_sources(src)
+    let package = "hcs.shared"
+    let structs = sh_structs(sh_sources(files.clone()))
+    let ext = ".cs"
+    if target == "kotlin" [ ext = ".kt" ]
+    if target == "swift" [ ext = ".swift" ]
+    let codes: List<Str> = []
+    let i = 0
+    let bad = 0
+    while i < files.len() [
+        let f: Str = files[i].clone()
+        match sh_to_dialect(f.clone(), an_source(f.clone()), structs.clone(), target.clone(), package.clone()) [
+            Some(dialect) -> [
+                if target == "kotlin" [
+                    let r = android_translate(dialect)
+                    if r.ok [
+                        codes.push(r.kotlin.clone())
+                    ] else [
+                        elog(f + ":" + (r.line - 2).to_string() + ": " + c_red("error[shared]:") + " " + r.message.clone())
+                        bad = bad + 1
+                    ]
+                ] else [
+                    let r = br_translate(dialect, target == "swift")
+                    if r.ok [
+                        codes.push(r.code.clone())
+                    ] else [
+                        elog(f + ":" + r.line.to_string() + ": " + c_red("error[shared]:") + " " + r.message.clone())
+                        bad = bad + 1
+                    ]
+                ]
+            ]
+            None -> [
+                bad = bad + 1
+            ]
+        ]
+        i = i + 1
+    ]
+    if bad > 0 or files.len() == 0 [
+        end 1
+    ]
+    let k = 0
+    while k < files.len() [
+        if not an_write(path_join(out.clone(), sh_base(files[k].clone()) + ext), codes[k].clone()) [
+            end 1
+        ]
+        k = k + 1
+    ]
+    let runtime = sh_runtime(target.clone(), package)
+    if not an_write(path_join(out.clone(), "HcsRuntime" + ext), runtime) [
+        end 1
+    ]
+    log(ui_ok_tag("hackerc shared:") + " " + files.len().to_string() + " -> " + target)
+    end 0
+]
