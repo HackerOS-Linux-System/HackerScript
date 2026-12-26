@@ -1,0 +1,5 @@
+use <os:android>
+use <lang:kotlin>
+fun f() [
+    val a = [1, 2]
+]
