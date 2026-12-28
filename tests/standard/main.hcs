@@ -1,0 +1,88 @@
+struct Point [
+    x: Int,
+    y: Int
+]
+
+enum Shape [
+    Circle(Float),
+    Rect(Float, Float),
+    Empty
+]
+
+impl Point [
+    fun sum(self) -> Int [
+        end self.x + self.y
+    ]
+    fun move_by(self, d: Int) [
+        self.x = self.x + d
+    ]
+]
+
+fun area(s: Shape) -> Float [
+    match s [
+        Circle(r) -> [
+            end 3.5 * r * r
+        ]
+        Rect(w, h) -> [
+            end w * h
+        ]
+        Empty -> [
+            end 0.5
+        ]
+    ]
+]
+
+fun find(xs: List<Int>, v: Int) -> Option<Int> [
+    let i = 0
+    while i < xs.len() [
+        if xs[i] == v [
+            end some(i)
+        ]
+        i = i + 1
+    ]
+    end none()
+]
+
+fun main() [
+    let p = Point(2, 3)
+    p.move_by(10)
+    log("sum", p.sum(), p == Point(12, 3), true)
+    let shapes: List<Shape> = [Circle(1.0), Rect(2.0, 3.0)]
+    shapes.push(Empty)
+    for s in shapes [
+        log(area(s))
+    ]
+    let xs: List<Int> = []
+    for i in range(0, 5) [
+        xs.push(i * i)
+    ]
+    match find(xs, 9) [
+        Some(at) -> [
+            log("found at", at)
+        ]
+        None -> [
+            log("missing")
+        ]
+    ]
+    match find(xs, 7) [
+        Some(at) -> [
+            log("found at", at)
+        ]
+        _ -> [
+            log("missing")
+        ]
+    ]
+    let ages: Dict<Str, Int> = dict()
+    ages.insert("ala", 7)
+    if ages.contains("ala") and not ages.contains("ola") [
+        log("ala ok", ages.len())
+    ] elif xs.len() == 0 [
+        log("x")
+    ] else [
+        log("y")
+    ]
+    let words = str_split("a,b,c", ",")
+    log(str_join(words, "-") + "!", "len=" + words.len().to_string(), "$x")
+    let twice = fn(n: Int) -> Int [ end n * 2 ]
+    log(twice(21))
+]
