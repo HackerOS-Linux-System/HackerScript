@@ -243,7 +243,7 @@ fun cmd_swift_import(src: Str, out: Str, os_name: Str) -> Int [
             if text == "" or not an_write(dest.clone(), text.clone()) [
                 bad = bad + 1
             ] else [
-                let r = br_translate(text, true)
+                let r = br_translate_dialect(text, true)
                 if not r.ok [
                     elog(dest + ":" + r.line.to_string() + ": " + r.message.clone())
                     bad = bad + 1
