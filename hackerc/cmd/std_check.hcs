@@ -1,0 +1,825 @@
+include <ast_nodes>
+include <std_api>
+
+struct SdCheck [
+    funs: Dict<Str, Str>,
+    structs: Dict<Str, Str>,
+    enums: Dict<Str, Str>,
+    variants: Dict<Str, Str>,
+    vars: Dict<Str, Str>,
+    seen: Dict<Str, Str>,
+    prog_lines: List<Int>,
+    tags: List<Str>,
+    idx: Int,
+    line: Int,
+    error: Str,
+    error_line: Int,
+    ret: Str
+]
+
+fun sd_ty(ty: TypeRef) -> Str [
+    let out: Str = ty.name.clone()
+    let a = ""
+    match ty.generic.clone() [
+        Some(g) -> [
+            a = sd_ty(g)
+        ]
+        None -> [
+        ]
+    ]
+    match ty.generic2.clone() [
+        Some(g2) -> [
+            a = a + "," + sd_ty(g2)
+        ]
+        None -> [
+        ]
+    ]
+    if a != "" [
+        out = out + "<" + a + ">"
+    ]
+    end out
+]
+
+fun sd_ty_opt(ty: Option<TypeRef>) -> Str [
+    match ty [
+        Some(x) -> [
+            end sd_ty(x)
+        ]
+        None -> [
+            end "?"
+        ]
+    ]
+]
+
+fun sd_base(t: Str) -> Str [
+    if not str_contains(t.clone(), "<") [
+        end t
+    ]
+    let parts = str_split(t, "<")
+    end parts[0].clone()
+]
+
+!!! Argument generyczny numer `n` (albo "?").
+fun sd_arg(t: Str, n: Int) -> Str [
+    let depth = 0
+    let cur = ""
+    let at = 0
+    let i = 0
+    while i < t.len() [
+        let c = t.char_at(i)
+        if c == "<" [
+            depth = depth + 1
+            if depth > 1 [
+                cur = cur + c
+            ]
+        ] elif c == ">" [
+            depth = depth - 1
+            if depth >= 1 [
+                cur = cur + c
+            ]
+        ] elif c == "," and depth == 1 [
+            if at == n [
+                end cur
+            ]
+            at = at + 1
+            cur = ""
+        ] elif depth >= 1 [
+            cur = cur + c
+        ]
+        i = i + 1
+    ]
+    if at == n and cur != "" [
+        end cur
+    ]
+    end "?"
+]
+
+impl SdCheck [
+    fun fail(self, what: Str) [
+        if self.error == "" [
+            self.error = what
+            self.error_line = self.line
+        ]
+    ]
+
+    fun known(self, t: Str) -> Bool [
+        let b = sd_base(t)
+        if b == "Int" or b == "Float" or b == "Str" or b == "Bool" or b == "List" or b == "Dict" or b == "Option" or b == "Result" [
+            end true
+        ]
+        end self.structs.contains(b.clone()) or self.enums.contains(b)
+    ]
+
+    fun fits(self, want: Str, got: Str) -> Bool [
+        if want == "?" or got == "?" or want == got [
+            end true
+        ]
+        if not self.known(want.clone()) or not self.known(got.clone()) [
+            end true
+        ]
+        if sd_base(want.clone()) != sd_base(got.clone()) [
+            end false
+        ]
+        let a = self.fits(sd_arg(want.clone(), 0), sd_arg(got.clone(), 0))
+        let b = self.fits(sd_arg(want.clone(), 1), sd_arg(got.clone(), 1))
+        end a and b
+    ]
+
+    fun want(self, expected: Str, got: Str, what: Str) [
+        if not self.fits(expected.clone(), got.clone()) [
+            self.fail(what + ": oczekiwano `" + expected + "`, jest `" + got + "`")
+        ]
+    ]
+
+    !!! Sygnatura "p1;p2|wynik|min".
+    fun args_of(self, name: Str, sig: Str, types: List<Str>) -> Str [
+        let parts = str_split(sig, "|")
+        let ps: Str = parts[0].clone()
+        let result: Str = parts[1].clone()
+        if ps == "..." [
+            end result
+        ]
+        let wanted: List<Str> = []
+        if ps != "" and ps != "-" [
+            wanted = str_split(ps, ";")
+        ]
+        let least = wanted.len()
+        if parts.len() > 2 [
+            let k = 0
+            while k < wanted.len() [
+                if parts[2] == k.to_string() [
+                    least = k
+                ]
+                k = k + 1
+            ]
+        ]
+        if types.len() < least or types.len() > wanted.len() [
+            self.fail("`" + name + "`: liczba argumentow to " + types.len().to_string() + ", a ma byc " + wanted.len().to_string())
+            end result
+        ]
+        let i = 0
+        while i < types.len() [
+            let w: Str = wanted[i].clone()
+            if w != "Fn" and w != "Widget" [
+                self.want(w, types[i].clone(), "argument " + (i + 1).to_string() + " funkcji `" + name + "`")
+            ]
+            i = i + 1
+        ]
+        end result
+    ]
+
+    fun types_of(self, items: List<Expr>) -> List<Str> [
+        let out: List<Str> = []
+        let i = 0
+        while i < items.len() [
+            let t = self.typ(items[i].clone())
+            out.push(t)
+            i = i + 1
+        ]
+        end out
+    ]
+
+    fun method(self, callee: Expr, types: List<Str>) -> Str [
+        match callee [
+            Attr(target, m) -> [
+                let on = self.typ(target)
+                let b = sd_base(on.clone())
+                if b == "List" [
+                    if m == "push" [
+                        if types.len() == 1 [
+                            self.want(sd_arg(on.clone(), 0), types[0].clone(), "`push`")
+                        ]
+                        end "Void"
+                    ]
+                    if m == "len" [ end "Int" ]
+                    if m == "contains" [ end "Bool" ]
+                    if m == "clone" or m == "slice" [ end on ]
+                    if m == "to_string" [ end "Str" ]
+                    end "?"
+                ]
+                if b == "Str" [
+                    if m == "len" [ end "Int" ]
+                    if m == "contains" [ end "Bool" ]
+                    if m == "char_at" or m == "slice" or m == "to_string" or m == "clone" [ end "Str" ]
+                    end "?"
+                ]
+                if b == "Dict" [
+                    if m == "len" [ end "Int" ]
+                    if m == "contains" or m == "contains_key" [ end "Bool" ]
+                    if m == "fetch" [ end "Option<" + sd_arg(on.clone(), 1) + ">" ]
+                    if m == "keys" [ end "List<" + sd_arg(on.clone(), 0) + ">" ]
+                    if m == "insert" [ end "Void" ]
+                    end "?"
+                ]
+                if self.structs.contains(b.clone()) or self.enums.contains(b.clone()) [
+                    match self.funs.fetch(b + "." + m) [
+                        Some(sig) -> [
+                            end self.args_of(b + "." + m, sig.clone(), types)
+                        ]
+                        None -> [
+                            if m == "clone" [ end on ]
+                            if m == "to_string" [ end "Str" ]
+                            if not self.structs.contains("@open:" + b) [
+                                self.fail("`" + b + "` nie ma metody `" + m + "`")
+                            ]
+                        ]
+                    ]
+                ]
+                if m == "to_string" [ end "Str" ]
+                end "?"
+            ]
+            _ -> [
+                end "?"
+            ]
+        ]
+    ]
+
+    fun call(self, callee: Expr, args: List<Expr>) -> Str [
+        let types = self.types_of(args)
+        let name = expr_as_ident_name(callee.clone())
+        if name == "" [
+            end self.method(callee, types)
+        ]
+        if self.vars.contains(name.clone()) [
+            end "?"
+        ]
+        match self.funs.fetch(name.clone()) [
+            Some(sig) -> [
+                end self.args_of(name, sig.clone(), types)
+            ]
+            None -> [
+            ]
+        ]
+        match self.variants.fetch(name.clone()) [
+            Some(v) -> [
+                let parts = str_split(v.clone(), "|")
+                let done = self.args_of(name, parts[1] + "|" + parts[0], types)
+                end done
+            ]
+            None -> [
+            ]
+        ]
+        match self.structs.fetch(name.clone()) [
+            Some(fields) -> [
+                let ps = ""
+                let items = str_split(fields.clone(), ";")
+                let i = 0
+                while i < items.len() [
+                    if items[i] != "" [
+                        let kv = str_split(items[i].clone(), ":")
+                        if ps != "" [
+                            ps = ps + ";"
+                        ]
+                        ps = ps + kv[1].clone()
+                    ]
+                    i = i + 1
+                ]
+                end self.args_of(name.clone(), ps + "|" + name, types)
+            ]
+            None -> [
+            ]
+        ]
+        if name == "some" and types.len() == 1 [ end "Option<" + types[0].clone() + ">" ]
+        if name == "none" [ end "Option<?>" ]
+        if name == "ok" and types.len() == 1 [ end "Result<" + types[0].clone() + ",?>" ]
+        if name == "err" and types.len() == 1 [ end "Result<?," + types[0].clone() + ">" ]
+        if name == "dict" [ end "Dict<?,?>" ]
+        let row = sd_api_row(name.clone())
+        if row != "" [
+            let cells = str_split(row, "|")
+            let ps: Str = cells[1].clone()
+            let result: Str = cells[2].clone()
+            end self.args_of(name, ps + "|" + result, types)
+        ]
+        end "?"
+    ]
+
+    fun typ(self, e: Expr) -> Str [
+        match e [
+            NumberLit(v) -> [
+                if str_contains(v.clone(), ".") [
+                    end "Float"
+                ]
+                end "Int"
+            ]
+            StringLit(v, d) -> [
+                end "Str"
+            ]
+            BoolLit(b) -> [
+                end "Bool"
+            ]
+            NullLit -> [
+                end "?"
+            ]
+            IdentExpr(nm) -> [
+                match self.vars.fetch(nm.clone()) [
+                    Some(t) -> [
+                        end t.clone()
+                    ]
+                    None -> [
+                    ]
+                ]
+                match self.variants.fetch(nm.clone()) [
+                    Some(v) -> [
+                        let parts = str_split(v.clone(), "|")
+                        end parts[0].clone()
+                    ]
+                    None -> [
+                    ]
+                ]
+                if self.funs.contains(nm.clone()) or self.structs.contains(nm.clone()) or self.enums.contains(nm.clone()) [
+                    end "?"
+                ]
+                if nm == "self" or nm == "none" or nm == "nil" or nm == "this" or nm == "" [
+                    end "?"
+                ]
+                let own: Str = nm.clone()
+                let first = own.char_at(0)
+                if first >= "a" and first <= "z" [
+                    self.fail("nieznana nazwa `" + nm + "`")
+                ]
+                end "?"
+            ]
+            ListLit(items) -> [
+                let types = self.types_of(items)
+                let el = "?"
+                let i = 0
+                while i < types.len() [
+                    if el == "?" [
+                        el = types[i].clone()
+                    ] else [
+                        self.want(el.clone(), types[i].clone(), "element listy")
+                    ]
+                    i = i + 1
+                ]
+                end "List<" + el + ">"
+            ]
+            TupleLit(items) -> [
+                let done = self.types_of(items)
+                end "?"
+            ]
+            TypeApp(inner, targs) -> [
+                end self.typ(inner)
+            ]
+            Lambda(params, ret, body) -> [
+                let saved = self.vars.clone()
+                let saved_ret: Str = self.ret.clone()
+                let i = 0
+                while i < params.len() [
+                    let p = params[i].clone()
+                    self.vars.insert(p.name.clone(), sd_ty_opt(p.type_ref.clone()))
+                    i = i + 1
+                ]
+                self.ret = "?"
+                self.block(body)
+                self.ret = saved_ret
+                self.vars = saved
+                end "Fn"
+            ]
+            BinOp(op, l, r) -> [
+                let a = self.typ(l)
+                let b = self.typ(r)
+                if op == "and" or op == "or" [
+                    self.want("Bool", a.clone(), "lewa strona `" + op + "`")
+                    self.want("Bool", b.clone(), "prawa strona `" + op + "`")
+                    end "Bool"
+                ]
+                if not self.fits(a.clone(), b.clone()) [
+                    self.fail("`" + op + "`: nie mozna polaczyc `" + a + "` i `" + b + "`")
+                ]
+                if op == "==" or op == "!=" or op == "<" or op == ">" or op == "<=" or op == ">=" [
+                    end "Bool"
+                ]
+                if a == "?" [
+                    end b
+                ]
+                end a
+            ]
+            UnaryOp(op, x) -> [
+                let t = self.typ(x)
+                if op == "not" [
+                    self.want("Bool", t.clone(), "`not`")
+                    end "Bool"
+                ]
+                if op == "spawn" [
+                    end "Task<" + t + ">"
+                ]
+                if op == "await" [
+                    if sd_base(t.clone()) == "Task" [
+                        end sd_arg(t, 0)
+                    ]
+                    end t
+                ]
+                end t
+            ]
+            Call(callee, args) -> [
+                end self.call(callee, args)
+            ]
+            Index(target, i) -> [
+                let on = self.typ(target)
+                let at = self.typ(i)
+                if sd_base(on.clone()) == "List" [
+                    self.want("Int", at.clone(), "indeks listy")
+                    end sd_arg(on, 0)
+                ]
+                if sd_base(on.clone()) == "Dict" [
+                    self.want(sd_arg(on.clone(), 0), at.clone(), "klucz slownika")
+                    end sd_arg(on, 1)
+                ]
+                end "?"
+            ]
+            Attr(target, nm) -> [
+                let root = expr_as_ident_name(target.clone())
+                let on = "?"
+                !! `java.lang...`, `System...` - nieznana nazwa jako poczatek sciezki to API platformy
+                if root == "" or self.vars.contains(root.clone()) [
+                    on = self.typ(target)
+                ]
+                match self.structs.fetch(on.clone()) [
+                    Some(fields) -> [
+                        let items = str_split(fields.clone(), ";")
+                        let i = 0
+                        while i < items.len() [
+                            if str_starts_with(items[i].clone(), nm + ":") [
+                                let kv = str_split(items[i].clone(), ":")
+                                end kv[1].clone()
+                            ]
+                            i = i + 1
+                        ]
+                        self.fail("`" + on + "` nie ma pola `" + nm + "`")
+                    ]
+                    None -> [
+                    ]
+                ]
+                end "?"
+            ]
+            Cast(inner, ty) -> [
+                let done = self.typ(inner)
+                end sd_ty(ty)
+            ]
+            TryOp(x) -> [
+                let t = self.typ(x)
+                if self.ret != "?" and sd_base(self.ret.clone()) != "Result" [
+                    self.fail("operator `?` tylko w funkcji zwracajacej `Result`")
+                ]
+                if sd_base(t.clone()) == "Result" [
+                    end sd_arg(t, 0)
+                ]
+                end "?"
+            ]
+        ]
+    ]
+
+    fun bind(self, name: Str, t: Str) [
+        self.vars.insert(name.clone(), t.clone())
+        self.seen.insert(name.clone(), t.clone())
+    ]
+
+    fun sync(self, node: Stmt) [
+        let tag = stmt_tag(node)
+        let k = self.idx
+        while k < self.tags.len() and k < self.idx + 8 [
+            if self.tags[k].clone() == tag [
+                self.line = self.prog_lines[k]
+                self.idx = k + 1
+                break
+            ]
+            k = k + 1
+        ]
+    ]
+
+    fun block(self, body: List<Stmt>) [
+        let saved = self.vars.clone()
+        let i = 0
+        while i < body.len() [
+            self.stmt(body[i].clone())
+            i = i + 1
+        ]
+        self.vars = saved
+    ]
+
+    fun cond(self, c: Expr, what: Str) [
+        let t = self.typ(c)
+        self.want("Bool", t, "warunek `" + what + "`")
+    ]
+
+    fun fun_body(self, params: List<Param>, result: Option<TypeRef>, body: List<Stmt>, me: Str) [
+        let saved = self.vars.clone()
+        let saved_ret: Str = self.ret.clone()
+        let i = 0
+        while i < params.len() [
+            let p = params[i].clone()
+            if p.name == "self" [
+                self.bind("self", me.clone())
+            ] else [
+                self.bind(p.name.clone(), sd_ty_opt(p.type_ref.clone()))
+            ]
+            i = i + 1
+        ]
+        let r = sd_ty_opt(result)
+        if r == "?" [
+            r = "Void"
+        ]
+        self.ret = r
+        self.block(body)
+        self.ret = saved_ret
+        self.vars = saved
+    ]
+
+    fun arms(self, subject: Expr, arms: List<MatchArm>) [
+        let on = self.typ(subject)
+        let b = sd_base(on.clone())
+        let used = ""
+        let wild = false
+        let i = 0
+        while i < arms.len() [
+            let arm = arms[i].clone()
+            i = i + 1
+            let saved = self.vars.clone()
+            let fields: List<Str> = []
+            let v: Str = arm.variant.clone()
+            used = used + " " + v
+            if v == "_" [
+                wild = true
+            ] elif v == "Some" [
+                fields.push(sd_arg(on.clone(), 0))
+            ] elif v == "Ok" [
+                fields.push(sd_arg(on.clone(), 0))
+            ] elif v == "Err" [
+                fields.push(sd_arg(on.clone(), 1))
+            ] elif v != "None" [
+                match self.variants.fetch(v.clone()) [
+                    Some(info) -> [
+                        let parts = str_split(info.clone(), "|")
+                        if self.enums.contains(b.clone()) and parts[0].clone() != b [
+                            self.fail("`" + v + "` nie jest wariantem `" + b + "`")
+                        ]
+                        if parts[1] != "" [
+                            fields = str_split(parts[1].clone(), ";")
+                        ]
+                        if arm.binds.len() != fields.len() and arm.binds.len() > 0 [
+                            self.fail("`" + v + "`: liczba pol to " + fields.len().to_string())
+                        ]
+                    ]
+                    None -> [
+                        if self.enums.contains(b.clone()) [
+                            self.fail("`" + b + "` nie ma wariantu `" + v + "`")
+                        ]
+                    ]
+                ]
+            ]
+            let k = 0
+            while k < arm.binds.len() [
+                let t = "?"
+                if k < fields.len() [
+                    t = fields[k].clone()
+                ]
+                self.bind(arm.binds[k].clone(), t)
+                k = k + 1
+            ]
+            self.block(arm.body.clone())
+            self.vars = saved
+        ]
+        if not wild [
+            let needed = ""
+            if b == "Option" [
+                needed = "Some None"
+            ] elif b == "Result" [
+                needed = "Ok Err"
+            ] else [
+                match self.enums.fetch(b.clone()) [
+                    Some(all) -> [
+                        needed = all.clone()
+                    ]
+                    None -> [
+                    ]
+                ]
+            ]
+            let names = str_split(needed, " ")
+            let n = 0
+            while n < names.len() [
+                if names[n] != "" and not str_contains(used + " ", " " + names[n] + " ") [
+                    self.fail("`match` nie obsluguje wariantu `" + names[n] + "` (dodaj go albo `_`)")
+                ]
+                n = n + 1
+            ]
+        ]
+    ]
+
+    fun stmt(self, node: Stmt) [
+        self.sync(node.clone())
+        match node [
+            LetStmt(name, ty, init, is_const) -> [
+                let declared = sd_ty_opt(ty.clone())
+                let got = "?"
+                match init.clone() [
+                    Some(v) -> [
+                        got = self.typ(v)
+                    ]
+                    None -> [
+                    ]
+                ]
+                self.want(declared.clone(), got.clone(), "`" + name + "`")
+                if declared == "?" [
+                    declared = got
+                ]
+                self.bind(name.clone(), declared)
+            ]
+            AssignStmt(target, op, value) -> [
+                let a = self.typ(target)
+                let b = self.typ(value)
+                self.want(a, b, "przypisanie")
+            ]
+            FunDecl(name, params, result, body, is_pub, tps, is_async) -> [
+                if tps.len() == 0 [
+                    self.fun_body(params.clone(), result.clone(), body.clone(), "?")
+                ]
+            ]
+            IfStmt(c, body, elifs, other) -> [
+                self.cond(c, "if")
+                self.block(body)
+                let i = 0
+                while i < elifs.len() [
+                    let arm = elifs[i].clone()
+                    self.cond(arm.cond.clone(), "elif")
+                    self.block(arm.body.clone())
+                    i = i + 1
+                ]
+                match other [
+                    Some(eb) -> [
+                        self.block(eb)
+                    ]
+                    None -> [
+                    ]
+                ]
+            ]
+            WhileStmt(c, body) -> [
+                self.cond(c, "while")
+                self.block(body)
+            ]
+            ForStmt(var, iterable, body) -> [
+                let on = self.typ(iterable)
+                let saved = self.vars.clone()
+                let names = for_var_names(var)
+                if names.len() == 2 [
+                    self.bind(names[0].clone(), sd_arg(on.clone(), 0))
+                    self.bind(names[1].clone(), sd_arg(on.clone(), 1))
+                ] else [
+                    self.bind(names[0].clone(), sd_arg(on.clone(), 0))
+                ]
+                self.block(body)
+                self.vars = saved
+            ]
+            ReturnStmt(val) -> [
+                let got = "Void"
+                match val [
+                    Some(v) -> [
+                        got = self.typ(v)
+                    ]
+                    None -> [
+                    ]
+                ]
+                let expected: Str = self.ret.clone()
+                if expected == "Void" and got != "Void" and got != "?" [
+                    self.fail("funkcja bez typu wyniku nie moze zwracac wartosci")
+                ] elif expected != "Void" and got == "Void" [
+                    self.fail("`end` bez wartosci, a funkcja zwraca `" + expected + "`")
+                ] elif expected != "Void" [
+                    self.want(expected, got, "wynik funkcji")
+                ]
+            ]
+            ExprStmt(e) -> [
+                let done = self.typ(e)
+            ]
+            MatchStmt(subject, arms) -> [
+                self.arms(subject, arms)
+            ]
+            ImplDecl(name, methods, tps) -> [
+                if not str_starts_with(name.clone(), "@trait:") [
+                    let i = 0
+                    while i < methods.len() [
+                        match methods[i].clone() [
+                            FunDecl(m, params, result, body, is_pub, tp2, is_async) -> [
+                                self.sync(methods[i].clone())
+                                self.fun_body(params.clone(), result.clone(), body.clone(), name.clone())
+                            ]
+                            _ -> [
+                            ]
+                        ]
+                        i = i + 1
+                    ]
+                ]
+            ]
+            _ -> [
+            ]
+        ]
+    ]
+
+    fun signature(self, params: List<Param>, result: Option<TypeRef>, generic: Bool) -> Str [
+        let ps = ""
+        let least = 0
+        let total = 0
+        let i = 0
+        while i < params.len() [
+            let p = params[i].clone()
+            i = i + 1
+            if p.name == "self" [
+                continue
+            ]
+            if total > 0 [
+                ps = ps + ";"
+            ]
+            let t = sd_ty_opt(p.type_ref.clone())
+            if generic [
+                t = "?"
+            ]
+            ps = ps + t
+            total = total + 1
+            match p.default_expr.clone() [
+                Some(d) -> [
+                ]
+                None -> [
+                    least = least + 1
+                ]
+            ]
+        ]
+        let r = sd_ty_opt(result)
+        if r == "?" [
+            r = "Void"
+        ]
+        if generic [
+            r = "?"
+        ]
+        end ps + "|" + r + "|" + least.to_string()
+    ]
+
+    !!! Sygnatury i typy z jednego pliku.
+    fun declare(self, body: List<Stmt>) [
+        let i = 0
+        while i < body.len() [
+            match body[i].clone() [
+                FunDecl(name, params, result, inner, is_pub, tps, is_async) -> [
+                    let sig = self.signature(params.clone(), result.clone(), tps.len() > 0)
+                    self.funs.insert(name.clone(), sig)
+                ]
+                StructDecl(name, fields, derives) -> [
+                    let all = ""
+                    let k = 0
+                    while k < fields.len() [
+                        let f = fields[k].clone()
+                        all = all + f.name.clone() + ":" + sd_ty_opt(f.type_ref.clone()) + ";"
+                        k = k + 1
+                    ]
+                    self.structs.insert(name.clone(), all)
+                ]
+                EnumDecl(name, vs, derives) -> [
+                    let all = ""
+                    let k = 0
+                    while k < vs.len() [
+                        let v = vs[k].clone()
+                        all = all + " " + v.name.clone()
+                        let types = ""
+                        let j = 0
+                        while j < v.fields.len() [
+                            if j > 0 [
+                                types = types + ";"
+                            ]
+                            types = types + sd_ty(v.fields[j].clone())
+                            j = j + 1
+                        ]
+                        self.variants.insert(v.name.clone(), name + "|" + types)
+                        k = k + 1
+                    ]
+                    self.enums.insert(name.clone(), all)
+                ]
+                ImplDecl(name, methods, tps) -> [
+                    if not str_starts_with(name.clone(), "@trait:") [
+                        let k = 0
+                        while k < methods.len() [
+                            match methods[k].clone() [
+                                FunDecl(m, params, result, inner, is_pub, tp2, is_async) -> [
+                                    let sig = self.signature(params.clone(), result.clone(), tp2.len() > 0)
+                                    self.funs.insert(name + "." + m, sig)
+                                ]
+                                _ -> [
+                                ]
+                            ]
+                            k = k + 1
+                        ]
+                        !! domyslne metody traitu: sygnatura nieznana
+                        if tps.len() > 0 [
+                            self.structs.insert("@open:" + name, "")
+                        ]
+                    ]
+                ]
+                _ -> [
+                ]
+            ]
+            i = i + 1
+        ]
+    ]
+]
+
+fun sd_new_check(prog_lines: List<Int>, tags: List<Str>) -> SdCheck [
+    end SdCheck(dict(), dict(), dict(), dict(), dict(), dict(), prog_lines, tags, 0, 1, "", 0, "Void")
+]
