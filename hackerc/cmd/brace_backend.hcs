@@ -547,7 +547,20 @@ impl BrGen [
     ]
 ]
 
+!!! Standardowy HackerScript -> std_backend; stary dialekt (`using`, `class`...) -> br_translate_dialect.
 fun br_translate(source: Str, swift: Bool) -> BrResult [
+    if sd_is_dialect(source.clone()) [
+        end br_translate_dialect(source, swift)
+    ]
+    let target = "csharp"
+    if swift [
+        target = "swift"
+    ]
+    let r = sd_translate(source, target)
+    end BrResult(r.ok, r.code.clone(), r.message.clone(), r.line, 1)
+]
+
+fun br_translate_dialect(source: Str, swift: Bool) -> BrResult [
     let t = an_lex_ex(source, true)
     if t.error != "" [
         end BrResult(false, "", t.error.clone(), t.error_line, t.error_col)
