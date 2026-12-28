@@ -1,0 +1,6 @@
+fun main() [
+    let s = Circle(2.0)
+    log(describe(s))
+    s = Dot
+    log(describe(s))
+]
