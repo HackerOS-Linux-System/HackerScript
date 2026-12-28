@@ -137,9 +137,25 @@ fun dl_request(method: Str, path: Str, source: Str, line: Int, col: Int) -> Str 
         ]
         end "[" + str_join(items, ",") + "]"
     ]
+    let std = not sd_is_dialect(source.clone()) and not sh_is_shared(source.clone())
+    if std and method == "textDocument/completion" [
+        let owner = sd_before_dot(source.clone(), line, col)
+        if owner != "" [
+            end sd_members(source.clone(), line, owner)
+        ]
+    ]
+    if std and method == "textDocument/hover" [
+        let found = sd_hover(dl_word(source.clone(), line, col))
+        if found != "" [
+            end found
+        ]
+    ]
     let syms = dl_index(path, source.clone())
     if method == "textDocument/completion" [
         let items: List<Str> = []
+        if std [
+            items = sd_api_items()
+        ]
         let seen: List<Str> = []
         let i = 0
         while i < syms.len() [
