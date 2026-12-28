@@ -1,0 +1,15 @@
+enum Shape [
+    Circle(Float),
+    Dot
+]
+
+fun describe(s: Shape) -> Str [
+    match s [
+        Circle(r) -> [
+            end "kolo " + r.to_string()
+        ]
+        Dot -> [
+            end "punkt"
+        ]
+    ]
+]
