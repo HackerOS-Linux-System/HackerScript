@@ -1,13 +1,65 @@
 fun dx_line(line: Str, lang: Str) -> Str [
     let out = line.clone()
     native {Rust} [
-        if line.contains(".hcs") || line.contains("error CS") {
+        if line.contains(".hcs") || line.contains("error CS") || line.contains("error: ") {
             let terms: &[(&str, &str)] = match lang.as_str() {
-                "swift" => &[("func", "fun"), ("return", "end"), ("String", "Str"), ("{", "["), ("}", "]"), ("&&", "and"), ("||", "or")],
+                "swift" => &[("func", "fun"), ("return", "end"), ("String", "Str"), ("Double", "Float"), ("{", "["), ("}", "]"), ("&&", "and"), ("||", "or")],
                 "csharp" => &[("string", "Str"), ("int", "Int"), ("bool", "Bool"), ("double", "Float"), ("return", "end"), ("{", "["), ("}", "]"), ("&&", "and"), ("||", "or")],
-                _ => &[("String", "Str"), ("return", "end"), ("{", "["), ("}", "]"), ("&&", "and"), ("||", "or")],
+                _ => &[("String", "Str"), ("Boolean", "Bool"), ("Double", "Float"), ("return", "end"), ("{", "["), ("}", "]"), ("&&", "and"), ("||", "or")],
             };
-            let fix = |s: &str| -> String {
+            // typy zlozone celu -> nazwy HackerScript
+            fn split_top(s: &str) -> Vec<String> {
+                let (mut out, mut depth, mut cur) = (Vec::new(), 0i32, String::new());
+                for c in s.chars() {
+                    match c {
+                        '<' | '(' | '\u{5B}' => depth += 1,
+                        '>' | ')' | '\u{5D}' => depth -= 1,
+                        ',' | ':' if depth == 0 => { out.push(cur.trim().to_string()); cur.clear(); continue; }
+                        _ => {}
+                    }
+                    cur.push(c);
+                }
+                out.push(cur.trim().to_string());
+                out
+            }
+            fn shape(s: &str) -> String {
+                let t = s.trim();
+                if let Some(x) = t.strip_suffix('?') {
+                    if !x.is_empty() { return format!("Option<{}>", shape(x)); }
+                }
+                let t = t.trim_end_matches('!');
+                if t.starts_with('\u{5B}') && t.ends_with('\u{5D}') {
+                    let p = split_top(&t[1..t.len() - 1]);
+                    if p.len() == 2 { return format!("Dict<{}, {}>", shape(&p[0]), shape(&p[1])); }
+                    return format!("List<{}>", shape(&p[0]));
+                }
+                if t.starts_with('(') && t.ends_with(')') {
+                    let p = split_top(&t[1..t.len() - 1]);
+                    if p.len() == 3 && p[0].eq_ignore_ascii_case("bool") {
+                        return format!("Result<{}, {}>", shape(p[1].trim_end_matches('?')), shape(p[2].trim_end_matches('?')));
+                    }
+                }
+                if let (Some(at), true) = (t.find('<'), t.ends_with('>')) {
+                    let name = t[..at].rsplit('.').next().unwrap_or("");
+                    let p = split_top(&t[at + 1..t.len() - 1]);
+                    if name == "Triple" && p.len() == 3 && p[0] == "Boolean" {
+                        return format!("Result<{}, {}>", shape(p[1].trim_end_matches('?')), shape(p[2].trim_end_matches('?')));
+                    }
+                    let name = match name {
+                        "MutableList" | "ArrayList" => "List",
+                        "Dictionary" | "MutableMap" | "LinkedHashMap" => "Dict",
+                        other => other,
+                    };
+                    let inner: Vec<String> = p.iter().map(|x| shape(x)).collect();
+                    return format!("{}<{}>", name, inner.join(", "));
+                }
+                t.to_string()
+            }
+            let fix = |raw: &str| -> String {
+                let is_type = raw.ends_with('?') || raw.ends_with('>') || raw.starts_with('\u{5B}')
+                    || (raw.starts_with('(') && raw.ends_with(')'));
+                let shaped = if is_type && !raw.contains(' ') || is_type && raw.contains(", ") || raw.contains(" : ") { shape(raw) } else { raw.to_string() };
+                let s: &str = &shaped;
                 let mut res = String::new();
                 let mut word = String::new();
                 let mut flush = |w: &mut String, r: &mut String| {
@@ -47,6 +99,15 @@ fun dx_line(line: Str, lang: Str) -> Str [
                 }
                 r.push(c);
                 i += 1;
+            }
+            // starszy format kotlinc: typy bez cudzyslowow
+            if let Some(at) = r.find("inferred type is ") {
+                let tail = r[at..].to_string();
+                let mut t = tail.clone();
+                for (a, b) in [("String", "Str"), ("Boolean", "Bool"), ("Double", "Float"), ("MutableList", "List"), ("MutableMap", "Dict")] {
+                    t = t.replace(a, b);
+                }
+                r.replace_range(at.., &t);
             }
             out = r;
         }
