@@ -216,7 +216,22 @@ fun cmd_android(src: Str, out: Str, write: Bool) -> Int [
             elog(f + ": " + c_red("error[android]:") + " " + de)
             bad = bad + 1
         ]
-        let r = android_translate(source)
+        let r = android_translate(source.clone())
+        if not sd_is_dialect(source.clone()) [
+            let id = ag_app_id(src.clone())
+            !! MainActivity tylko w projekcie (z Bit.hk); pojedynczy plik to zwykly Kotlin
+            let kind = "kotlin"
+            if id != "" [
+                kind = "kotlin-app"
+            ]
+            let p = sd_translate_project(source.clone(), kind, sd_siblings(files.clone(), i))
+            let code: Str = p.code.clone()
+            !! pakiet = application-id, zeby manifest znalazl `.MainActivity`
+            if id != "" [
+                code = "package " + id + ";" + code
+            ]
+            r = AnResult(p.ok, code, p.message.clone(), p.line, 1)
+        ]
         if not r.ok [
             an_report(f, r.clone())
             bad = bad + 1
@@ -426,10 +441,35 @@ fun an_layout_is_cmd(root: Str) -> Bool [
     if an_collect(path_join(root.clone(), "app/src/main/hcs"), []).len() > 0 [
         end false
     ]
-    if ag_hk_section(ag_read(path_join(root.clone(), "Bit.hk")), "android").len() == 0 [
+    !! wystarczy `use <os:android>` w cmd/ - sekcja [android] jest opcjonalna
+    if ag_hk_section(ag_read(path_join(root.clone(), "Bit.hk")), "android").len() == 0 and not an_uses_android(path_join(root.clone(), "cmd")) [
         end false
     ]
     end an_collect(path_join(root, "cmd"), []).len() > 0
+]
+
+fun an_uses_android(dir: Str) -> Bool [
+    let files = an_collect(dir, [])
+    let i = 0
+    while i < files.len() [
+        if str_ends_with(files[i].clone(), ".hcs") and str_contains(an_source(files[i].clone()), "use <os:android>") [
+            end true
+        ]
+        i = i + 1
+    ]
+    end false
+]
+
+fun an_uses_text(dir: Str, what: Str) -> Bool [
+    let files = an_collect(dir, [])
+    let i = 0
+    while i < files.len() [
+        if str_ends_with(files[i].clone(), ".hcs") and str_contains(an_source(files[i].clone()), what.clone()) [
+            end true
+        ]
+        i = i + 1
+    ]
+    end false
 ]
 
 fun an_copy(from: Str, to: Str) -> Bool [
@@ -454,6 +494,7 @@ fun android_build_cmd_layout(root: Str, release: Bool) -> Int [
     ]
     let gen = path_join(root.clone(), "cache/android")
     br_clear(path_join(gen.clone(), "app/src"))
+    let cmd_copy: Str = cmd_dir.clone()
     let main_dir = path_join(gen.clone(), "app/src/main")
     let made = create_dir_ok(main_dir.clone())
     let ok = an_copy(path_join(root.clone(), "Bit.hk"), path_join(gen.clone(), "Bit.hk"))
@@ -474,7 +515,11 @@ fun android_build_cmd_layout(root: Str, release: Bool) -> Int [
         ok = an_copy(manifest, path_join(main_dir, "AndroidManifest.xml")) and ok
     ] else [
         let name = ag_get(ag_hk_section(ag_read(path_join(root.clone(), "Bit.hk")), "package"), "name", "app")
-        ok = an_write(path_join(main_dir, "AndroidManifest.xml"), an_default_manifest(br_xml(name))) and ok
+        let xml = an_default_manifest(br_xml(name))
+        if an_uses_text(cmd_copy.clone(), "http_") [
+            xml = str_replace(xml, "<application ", "<uses-permission android:name=\"android.permission.INTERNET\" />\n    <application ")
+        ]
+        ok = an_write(path_join(main_dir, "AndroidManifest.xml"), xml) and ok
     ]
     let pro = path_join(root.clone(), "proguard-rules.pro")
     if an_exists(pro.clone()) [
