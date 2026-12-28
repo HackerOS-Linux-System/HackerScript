@@ -1,0 +1,5 @@
+fun f(a: Int) [
+]
+fun main() [
+    f("x")
+]
