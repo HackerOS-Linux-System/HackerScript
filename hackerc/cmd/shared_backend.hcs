@@ -446,7 +446,7 @@ fun cmd_shared(src: Str, target: Str, out: Str) -> Int [
         match sh_to_dialect(f.clone(), an_source(f.clone()), structs.clone(), target.clone(), package.clone()) [
             Some(dialect) -> [
                 if target == "kotlin" [
-                    let r = android_translate(dialect)
+                    let r = android_translate_dialect(dialect)
                     if r.ok [
                         codes.push(r.kotlin.clone())
                     ] else [
@@ -454,7 +454,7 @@ fun cmd_shared(src: Str, target: Str, out: Str) -> Int [
                         bad = bad + 1
                     ]
                 ] else [
-                    let r = br_translate(dialect, target == "swift")
+                    let r = br_translate_dialect(dialect, target == "swift")
                     if r.ok [
                         codes.push(r.code.clone())
                     ] else [
