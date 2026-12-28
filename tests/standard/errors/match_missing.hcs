@@ -1,0 +1,10 @@
+enum E [
+    A,
+    B
+]
+fun f(e: E) [
+    match e [
+        A -> [
+        ]
+    ]
+]
