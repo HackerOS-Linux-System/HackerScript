@@ -1,0 +1,11 @@
+mkdir true
+write true true
+read ala ma kota
+a.txt txt true 1
+true false brak
+{"name":"Ala","tags":[1,2.5,true,null,"x\ny"]}
+name Ala
+blad json wykryty
+3 9 1024 4.0 3.0
+nie liczba
+true OK
