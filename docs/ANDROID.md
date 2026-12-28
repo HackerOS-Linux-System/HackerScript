@@ -108,4 +108,4 @@ Android SDK **nie jest pobierany** (wymaga akceptacji licencji): ustaw `ANDROID_
 
 ## Testy
 
-`tests/android/run.sh <hackerc> ` (potrzebny `kotlinc`; `tests/android/stubs/` to zaślepki API Androida).
+`bash scripts/wren.sh tests/android/run.wren <hackerc>` (potrzebny `kotlinc`; `tests/android/stubs/` to zaślepki API Androida).
