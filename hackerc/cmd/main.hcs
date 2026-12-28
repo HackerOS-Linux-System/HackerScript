@@ -26,6 +26,8 @@ include <dialect_fmt>
 include <shared_backend>
 include <dialect_errors>
 include <dialect_lsp>
+include <std_backend>
+include <std_lsp>
 include <windows/project>
 include <apple/import>
 include <apple/project>
@@ -119,7 +121,7 @@ fun print_diagnostics(source: Str, filename: Str, diags: List<Diagnostic>, only_
 !!! zapisu. Zwraca kod wyjscia (0 = sukces). Parytet z `cmd_check`.
 fun cmd_check(src_path: Str) -> Int [
     if br_file_kind(src_path.clone()) != "" [
-        end br_translate_all(src_path, "", false)
+        end br_translate_all(src_path, "", false, "")
     ]
     if android_file_is(src_path.clone()) [
         end android_check_file(src_path)
@@ -183,7 +185,13 @@ fun cmd_kotlin(src_path: Str, out_path: Str) -> Int [
                 log(render_many(source, src_path.clone(), parse_result.errors.clone()))
                 end 1
             ]
-            match transpile_kotlin(parse_result.program) [
+            !! najpierw pelny backend standardowej skladni; starszy (kanaly, `spawn`) jako rezerwa
+            let std = sd_translate(source.clone(), "kotlin")
+            let produced: Result<Str, Str> = ok(std.code.clone())
+            if not std.ok [
+                produced = transpile_kotlin(parse_result.program)
+            ]
+            match produced [
                 Ok(kt) -> [
                     let dest = out_path.clone()
                     if dest == "" [
@@ -805,7 +813,7 @@ fun cmd_site(srcs: List<Str>, out_path: Str, opts: SiteOpts) -> Int [
 
 fun cmd_lint(src_path: Str) -> Int [
     if br_file_kind(src_path.clone()) != "" [
-        end br_translate_all(src_path, "", false)
+        end br_translate_all(src_path, "", false, "")
     ]
     if android_file_is(src_path.clone()) [
         end android_check_file(src_path)
@@ -1693,7 +1701,7 @@ fun main() [
             None -> [
             ]
         ]
-        exit(br_translate_all(src_b, out_b, true))
+        exit(br_translate_all(src_b, out_b, true, first.clone()))
     ]
 
     if first == "shared" [
@@ -1717,6 +1725,24 @@ fun main() [
         exit(cmd_shared(first_positional(argv, ["-o", "--output", "--target"]), target_h, out_h))
     ]
 
+    !! `kotlinc ... 2>&1 | hackerc diag kotlin` - komunikaty w typach HackerScript
+    if first == "diag" [
+        let lang = "kotlin"
+        if argv.len() > 0 [
+            lang = argv[0].clone()
+        ]
+        while true [
+            match read_stdin_line() [
+                Some(line) -> [
+                    log(dx_line(line, lang.clone()))
+                ]
+                None -> [
+                    break
+                ]
+            ]
+        ]
+        exit(0)
+    ]
     if first == "kotlin" [
         let _rest_k = argv.remove(0)
         let src_k = first_positional(argv, ["-o", "--output"])
