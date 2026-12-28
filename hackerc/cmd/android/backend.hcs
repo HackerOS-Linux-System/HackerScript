@@ -1649,6 +1649,15 @@ fun an_declares_end(kinds: List<Str>, texts: List<Str>) -> Bool [
 
 !!! Tlumaczy jeden plik `.hcs` (dialekt Android) na Kotlin, zachowujac linie.
 fun android_translate(source: Str) -> AnResult [
+    if sd_is_dialect(source.clone()) [
+        end android_translate_dialect(source)
+    ]
+    let r = sd_translate(source, "kotlin")
+    end AnResult(r.ok, r.code.clone(), r.message.clone(), r.line, 1)
+]
+
+!!! Tlumaczy stary dialekt Android (skladnia kotlinowa w nawiasach `[ ]`), zachowujac linie.
+fun android_translate_dialect(source: Str) -> AnResult [
     let t = an_lex(source)
     if t.error != "" [
         end AnResult(false, "", t.error.clone(), t.error_line, t.error_col)
