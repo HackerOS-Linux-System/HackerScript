@@ -58,7 +58,7 @@ fun ap_build(root: Str, platform: Str, release: Bool) -> Int [
 fun ap_ios(root: Str, cfg: List<Str>, name: Str, version: Str, bundle: Str, build_no: Str, config: Str) -> Int [
     let gen = path_join(root.clone(), "cache/ios")
     br_clear(gen.clone())
-    if br_translate_all(root.clone(), path_join(gen.clone(), "Sources"), true) != 0 [
+    if br_translate_all(root.clone(), path_join(gen.clone(), "Sources"), true, "swift") != 0 [
         end 1
     ]
     let min = ag_get(cfg.clone(), "deployment-target", "16.0")
@@ -124,7 +124,7 @@ fun ap_macos(root: Str, cfg: List<Str>, name: Str, version: Str, bundle: Str, bu
     let gen = path_join(root.clone(), "cache/macos")
     br_clear(path_join(gen.clone(), "Sources"))
     br_clear(path_join(gen.clone(), "dmg"))
-    if br_translate_all(root.clone(), path_join(gen.clone(), "Sources/" + name.clone()), true) != 0 [
+    if br_translate_all(root.clone(), path_join(gen.clone(), "Sources/" + name.clone()), true, "swift") != 0 [
         end 1
     ]
     let min = ag_get(cfg, "deployment-target", "13.0")
