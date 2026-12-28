@@ -1,0 +1,21 @@
+fun main() [
+    ui_window("Zakupy")
+    let items: List<Str> = ["chleb"]
+    let field = ui_input("nowa pozycja")
+    let list = ui_list(items, fn(i: Int) [ log("wybrano", items[i]) ])
+    let important = ui_checkbox("pilne", false)
+    ui_row(fn() [
+        let add = ui_button("Dodaj", fn() [
+            items.push(ui_text(field))
+            ui_set_items(list, items)
+            log("dodano", items.len(), ui_checked(important))
+        ])
+        let next = ui_button("O programie", fn() [ ui_go("about") ])
+    ])
+    ui_screen("about", fn() [
+        let text = ui_label("HackerScript")
+        let logo = ui_image("logo.png")
+        let back = ui_button("Wroc", fn() [ ui_back() ])
+    ])
+    ui_show()
+]
