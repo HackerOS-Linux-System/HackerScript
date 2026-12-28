@@ -1,0 +1,63 @@
+fun load(path: Str) -> Result<Str, Str> [
+    let text = read_file(path)?
+    end ok(str_trim(text))
+]
+
+fun main() [
+    let dir = path_join(env_var_or("HKS_TMP", "/tmp"), "hks_std_test")
+    log("mkdir", create_dir_ok(dir))
+    let file = path_join(dir, "a.txt")
+    log("write", write_file_ok(file, "ala "), append_file(file, "ma kota\n"))
+    match load(file) [
+        Ok(t) -> [
+            log("read", t)
+        ]
+        Err(e) -> [
+            log("blad", e)
+        ]
+    ]
+    log(path_basename(file), path_extension(file), path_exists(file), list_dir_or_empty(dir).len())
+    log(remove_file_ok(file), path_exists(file), read_file_or(file, "brak"))
+
+    match json_parse("{\"name\": \"Ala\", \"tags\": [1, 2.5, true, null, \"x\\ny\"]}") [
+        Ok(v) -> [
+            log(json_stringify(v))
+            match json_get(v, "name") [
+                Some(n) -> [
+                    match json_as_str(n) [
+                        Some(s) -> [
+                            log("name", s)
+                        ]
+                        None -> [
+                        ]
+                    ]
+                ]
+                None -> [
+                    log("brak pola")
+                ]
+            ]
+        ]
+        Err(e) -> [
+            log("json", e)
+        ]
+    ]
+    match json_parse("[1,") [
+        Ok(v) -> [
+            log("zle")
+        ]
+        Err(e) -> [
+            log("blad json wykryty")
+        ]
+    ]
+    log(math_abs_int(-3), math_max_int(2, 9), math_pow_int(2, 10), math_sqrt(16.0), math_round(2.5))
+    match str_to_int("42x") [
+        Some(n) -> [
+            log(n)
+        ]
+        None -> [
+            log("nie liczba")
+        ]
+    ]
+    sleep_ms(5)
+    log(now_ms() > 1000.0, str_upper("ok"))
+]
