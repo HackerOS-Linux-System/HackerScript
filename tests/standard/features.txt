@@ -1,0 +1,6 @@
+clone 2 3
+ok 2
+blad nieparzyste 3
+7 hauhau
+spawn 81
+chan 5
