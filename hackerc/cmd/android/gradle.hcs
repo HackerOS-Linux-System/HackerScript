@@ -103,11 +103,7 @@ fun ag_generate(root: Str) -> Int [
     let hk = ag_read(path_join(root.clone(), "Bit.hk"))
     let cfg = ag_hk_section(hk.clone(), "android")
     let pkg = ag_hk_section(hk.clone(), "package")
-    let app_id = ag_get(cfg.clone(), "application-id", "")
-    if app_id == "" [
-        ag_fail("Bit.hk: brak `-> application-id => ...` w sekcji [android]")
-        end 1
-    ]
+    let app_id = ag_get(cfg.clone(), "application-id", ag_default_id(ag_get(pkg.clone(), "name", "app")))
     let deps = ag_hk_section(hk.clone(), "android-dependencies")
     let all = cfg.clone()
     let d = 0
@@ -131,7 +127,12 @@ fun ag_generate(root: Str) -> Int [
     let target = ag_get(cfg.clone(), "target-sdk", compile.clone())
     let min = ag_get(cfg.clone(), "min-sdk", "26")
     let code = ag_get(cfg.clone(), "version-code", "1")
-    let compose = ag_get(cfg.clone(), "compose", "true")
+    !! Compose potrzebny tylko starym dialektom; standardowa skladnia go nie uzywa
+    let compose_default = "false"
+    if ag_has_dialect(path_join(root.clone(), "app/src/main/hcs")) [
+        compose_default = "true"
+    ]
+    let compose = ag_get(cfg.clone(), "compose", compose_default)
 
     let paths: List<Str> = ["settings.gradle.kts", "build.gradle.kts", "gradle.properties", "app/build.gradle.kts"]
     let k = 0
@@ -357,6 +358,68 @@ fun ag_release_block(root: Str) -> Str [
     end "    signingConfigs {\n        create(\"hcs\") {\n            System.getenv(\"ANDROID_KEYSTORE\")?.let { storeFile = file(it) }\n            storePassword = System.getenv(\"ANDROID_KEYSTORE_PASSWORD\")\n            keyAlias = System.getenv(\"ANDROID_KEY_ALIAS\")\n            keyPassword = System.getenv(\"ANDROID_KEY_PASSWORD\") ?: System.getenv(\"ANDROID_KEYSTORE_PASSWORD\")\n        }\n    }\n    buildTypes {\n        getByName(\"release\") {\n" + pro + "            signingConfig = signingConfigs.getByName(if (System.getenv(\"ANDROID_KEYSTORE\") != null) \"hcs\" else \"debug\")\n        }\n    }\n"
 ]
 
+!!! `org.example.<nazwa>` - gdy Bit.hk nie podaje application-id.
+fun ag_default_id(name: Str) -> Str [
+    let clean = ""
+    let small = "abcdefghijklmnopqrstuvwxyz0123456789"
+    let big = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let i = 0
+    while i < name.len() [
+        let c = name.char_at(i)
+        if str_contains(small.clone(), c.clone()) [
+            clean = clean + c
+        ] elif str_contains(big.clone(), c.clone()) [
+            let k = 0
+            while k < 26 [
+                if big.char_at(k) == c [
+                    clean = clean + small.char_at(k)
+                ]
+                k = k + 1
+            ]
+        ]
+        i = i + 1
+    ]
+    if clean == "" or str_contains("0123456789", clean.char_at(0)) [
+        clean = "app" + clean
+    ]
+    end "org.example." + clean
+]
+
+!!! `application-id` z Bit.hk obok zrodel (albo wyzej) lub domyslny.
+fun ag_app_id(src: Str) -> Str [
+    let dirs = [src.clone(), path_dirname(src.clone()), path_dirname(path_dirname(src.clone()))]
+    !! Gradle wola tlumaczenie na app/src/main/hcs - Bit.hk lezy cztery poziomy wyzej
+    if str_contains(src.clone(), "src/main/hcs") [
+        let third = path_dirname(path_dirname(path_dirname(src.clone())))
+        dirs.push(third.clone())
+        dirs.push(path_dirname(third))
+    ]
+    let i = 0
+    while i < dirs.len() [
+        let hk = path_join(dirs[i].clone(), "Bit.hk")
+        if file_readable(hk.clone()) [
+            let text = ag_read(hk)
+            let name = ag_get(ag_hk_section(text.clone(), "package"), "name", "app")
+            end ag_get(ag_hk_section(text, "android"), "application-id", ag_default_id(name))
+        ]
+        i = i + 1
+    ]
+    end ""
+]
+
+!!! Czy zrodla w katalogu uzywaja starego dialektu (np. Compose).
+fun ag_has_dialect(dir: Str) -> Bool [
+    let files = an_collect(dir, [])
+    let i = 0
+    while i < files.len() [
+        if str_ends_with(files[i].clone(), ".hcs") and sd_is_dialect(an_source(files[i].clone())) [
+            end true
+        ]
+        i = i + 1
+    ]
+    end false
+]
+
 !!! `hackerc android init <katalog>` - nowy projekt (Bit.hk + manifest + MainActivity.hcs).
 fun android_init(dir: Str) -> Int [
     if file_readable(path_join(dir.clone(), "Bit.hk")) [
@@ -380,10 +443,9 @@ fun android_init(dir: Str) -> Int [
     let id = "org.example.app" + clean
     let src = path_join(dir.clone(), "cmd")
     let made = create_dir_ok(src.clone())
-    let hk = "[package]\n-> name => " + clean + "\n-> version => 0.1.0\n-> lang => hs\n\n[android]\n-> application-id => " + id + "\n-> min-sdk => 26\n-> compile-sdk => 35\n-> version-code => 1\n-> gradle => 8.11.1\n-> agp => 8.7.3\n-> kotlin => 2.0.21\n-> compose => true\n\n[android-dependencies]\n-> compose-bom => platform:androidx.compose:compose-bom:2024.12.01\n-> material3 => androidx.compose.material3:material3\n-> activity => androidx.activity:activity-compose:1.9.3\n"
-    let manifest = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n    <application android:label=\"" + clean + "\" android:theme=\"@android:style/Theme.Material.NoActionBar\">\n        <activity android:name=\".MainActivity\" android:exported=\"true\">\n            <intent-filter>\n                <action android:name=\"android.intent.action.MAIN\" />\n                <category android:name=\"android.intent.category.LAUNCHER\" />\n            </intent-filter>\n        </activity>\n    </application>\n</manifest>\n"
-    let main_src = "use <os:android>\nuse <lang:kotlin>\n\npackage " + id + "\n\nimport android.os.Bundle\nimport androidx.activity.ComponentActivity\nimport androidx.activity.compose.setContent\nimport androidx.compose.material3.Text\n\nclass MainActivity : ComponentActivity() [\n    override fun onCreate(savedInstanceState: Bundle?) [\n        super.onCreate(savedInstanceState)\n        setContent [\n            Text(\"Hello from HackerScript\")\n        ]\n    ]\n]\n"
-    if not ag_write(path_join(dir.clone(), "Bit.hk"), hk) or not ag_write(path_join(dir.clone(), "AndroidManifest.xml"), manifest) or not ag_write(path_join(src, "main.hcs"), main_src) [
+    let hk = str_join(["[package]", "-> name => " + clean, "-> version => 0.1.0", "-> lang => hs", "", "[android]", "-> application-id => " + ag_default_id(clean.clone()), ""], "\n")
+    let main_src = str_join(["use <os:android>", "use <lang:kotlin>", "", "fun main() [", "    ui_window(\"" + clean + "\")", "    let count = 0", "    let label = ui_label(\"0\")", "    let add = ui_button(\"Dodaj\", fn() [", "        count = count + 1", "        ui_set(label, count.to_string())", "    ])", "    ui_show()", "]", ""], "\n")
+    if not ag_write(path_join(dir.clone(), "Bit.hk"), hk) or not ag_write(path_join(src, "main.hcs"), main_src) [
         end 1
     ]
     log(ui_ok_tag("hackerc android:") + " nowy projekt w " + dir + " (cmd/ + Bit.hk) - buduj: hackerc build " + dir)
