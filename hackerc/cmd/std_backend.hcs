@@ -1,0 +1,1804 @@
+include <lexer>
+include <ast_nodes>
+include <parser>
+include <diagnostics>
+include <std_api>
+include <std_check>
+include <std_runtime>
+include <android/lexer>
+
+struct SdResult [
+    ok: Bool,
+    code: Str,
+    message: Str,
+    line: Int
+]
+
+struct SdGen [
+    t: Str,
+    out: List<Str>,
+    head: List<Str>,
+    tail: List<Str>,
+    indent: Int,
+    prog_lines: List<Int>,
+    tags: List<Str>,
+    idx: Int,
+    line: Int,
+    error: Str,
+    error_line: Int,
+    receiver: Str,
+    variants: Dict<Str, Str>,
+    own: Dict<Str, Bool>,
+    tmp: Int,
+    ui: Bool,
+    in_result: Bool,
+    mutated: Dict<Str, Str>,
+    traits: Dict<Str, Stmt>,
+    trait_names: Dict<Str, Str>,
+    marks: Str
+]
+
+fun sd_in(x: Str, set: Str) -> Bool [
+    if x == "" [
+        end false
+    ]
+    end str_contains(" " + set + " ", " " + x + " ")
+]
+
+!!! Czy plik uzywa starego dialektu (konstrukcje, ktorych standardowy HackerScript nie ma).
+!!! Lekser dialektow nie zna `#` z `use <lang:c#>` - linie `use <...>` sa puste.
+fun sd_no_use(source: Str) -> Str [
+    let lines = str_split(source, "\n")
+    let i = 0
+    while i < lines.len() [
+        if str_starts_with(str_trim(lines[i].clone()), "use <") [
+            lines[i] = ""
+        ]
+        i = i + 1
+    ]
+    end str_join(lines, "\n")
+]
+
+fun sd_is_dialect(source: Str) -> Bool [
+    let t = an_lex(sd_no_use(source))
+    if t.error != "" [
+        end true
+    ]
+    let n = t.texts.len()
+    let i = 0
+    while i < n [
+        let w: Str = t.texts[i].clone()
+        let next: Str = ""
+        if i + 1 < n [
+            next = t.texts[i + 1].clone()
+        ]
+        let next_id = false
+        if i + 1 < n [
+            next_id = t.kinds[i + 1].clone() == "id"
+        ]
+        let prev: Str = ""
+        if i > 0 [
+            prev = t.texts[i - 1].clone()
+        ]
+        let first = i == 0 or t.nls[i]
+        if first and next_id and sd_in(w.clone(), "using import package class interface object public private protected internal open data sealed abstract annotation val var namespace extension protocol record override prop") [
+            end true
+        ]
+        if w == "@" or w == "guard" and next == "let" [
+            end true
+        ]
+        if prev != "." and ((w == "new" and next_id) or (w == "try" and next == "[") or (w == "throw" and next_id)) [
+            end true
+        ]
+        if first and (w == "init" and next == "(") [
+            end true
+        ]
+        i = i + 1
+    ]
+    end false
+]
+
+fun sd_escape(s: Str, t: Str) -> Str [
+    let out = ""
+    let i = 0
+    while i < s.len() [
+        let c = s.char_at(i)
+        if c == "\\" [
+            out = out + "\\\\"
+        ] elif c == "\"" [
+            out = out + "\\\""
+        ] elif c == "$" and t == "kotlin" [
+            out = out + "\\$"
+        ] elif c == "\n" [
+            out = out + "\\n"
+        ] elif c == "\t" [
+            out = out + "\\t"
+        ] elif c == "\r" [
+            out = out + "\\r"
+        ] else [
+            out = out + c
+        ]
+        i = i + 1
+    ]
+    end out
+]
+
+!!! Nazwa bedaca slowem kluczowym celu dostaje ucieczke.
+fun sd_name(n: Str, t: Str) -> Str [
+    if t == "csharp" [
+        if sd_in(n.clone(), "abstract as base byte case catch char checked class const decimal default delegate do double event explicit extern finally fixed float foreach goto implicit int interface internal is lock long namespace new object operator out override params private protected public readonly ref sbyte sealed short sizeof stackalloc static string switch this throw try typeof uint ulong unchecked unsafe ushort using virtual void volatile") [
+            end "@" + n
+        ]
+        end n
+    ]
+    if t == "kotlin" [
+        if sd_in(n.clone(), "as class fun interface is object package super this throw try typealias typeof val var when") [
+            end "`" + n + "`"
+        ]
+        end n
+    ]
+    if sd_in(n.clone(), "case catch class default defer deinit do extension fileprivate func guard init inout internal is operator private protocol public repeat rethrows subscript super switch throws typealias where") [
+        end "`" + n + "`"
+    ]
+    end n
+]
+
+fun sd_is_upper(n: Str) -> Bool [
+    if n == "" [
+        end false
+    ]
+    let c = n.char_at(0)
+    end c >= "A" and c <= "Z"
+]
+
+fun sd_type(ty: TypeRef, t: Str) -> Str [
+    let n = ty.name.clone()
+    let a = ""
+    let b = ""
+    match ty.generic.clone() [
+        Some(g) -> [
+            a = sd_type(g, t)
+        ]
+        None -> [
+        ]
+    ]
+    match ty.generic2.clone() [
+        Some(g2) -> [
+            b = sd_type(g2, t)
+        ]
+        None -> [
+        ]
+    ]
+    if n == "Int" [
+        if t == "csharp" [ end "int" ]
+        end "Int"
+    ]
+    if n == "Float" [
+        if t == "csharp" [ end "double" ]
+        end "Double"
+    ]
+    if n == "Str" [
+        if t == "csharp" [ end "string" ]
+        end "String"
+    ]
+    if n == "Bool" [
+        if t == "csharp" [ end "bool" ]
+        if t == "kotlin" [ end "Boolean" ]
+        end "Bool"
+    ]
+    if n == "List" [
+        if t == "csharp" [ end "System.Collections.Generic.List<" + a + ">" ]
+        if t == "kotlin" [ end "MutableList<" + a + ">" ]
+        end "[" + a + "]"
+    ]
+    if n == "Dict" [
+        if t == "csharp" [ end "System.Collections.Generic.Dictionary<" + a + ", " + b + ">" ]
+        if t == "kotlin" [ end "MutableMap<" + a + ", " + b + ">" ]
+        end "[" + a + ": " + b + "]"
+    ]
+    if n == "Option" [
+        end a + "?"
+    ]
+    if n == "Result" [
+        if t == "csharp" [ end "(bool, " + a + ", " + b + ")" ]
+        if t == "kotlin" [ end "Triple<Boolean, " + a + "?, " + b + "?>" ]
+        end "(Bool, " + a + "?, " + b + "?)"
+    ]
+    if n == "Widget" [
+        if t == "csharp" [ end "System.Windows.Forms.Control" ]
+        if t == "kotlin" [ end "android.view.View" ]
+        end "HksWidget"
+    ]
+    if n == "Chan" [
+        if t == "csharp" [ end "System.Collections.Concurrent.BlockingCollection<" + a + ">" ]
+        if t == "kotlin" [ end "java.util.concurrent.LinkedBlockingQueue<" + a + ">" ]
+    ]
+    if a != "" [
+        if b != "" [
+            end n + "<" + a + ", " + b + ">"
+        ]
+        end n + "<" + a + ">"
+    ]
+    end n
+]
+
+fun sd_type_opt(ty: Option<TypeRef>, t: Str) -> Str [
+    match ty [
+        Some(x) -> [
+            end sd_type(x, t)
+        ]
+        None -> [
+            end ""
+        ]
+    ]
+]
+
+fun sd_fun_name(node: Stmt) -> Str [
+    match node [
+        FunDecl(name, ps, ret, body, is_pub, tps, is_async) -> [
+            end name.clone()
+        ]
+        _ -> [
+            end ""
+        ]
+    ]
+]
+
+fun sd_has_body(node: Stmt) -> Bool [
+    match node [
+        FunDecl(name, ps, ret, body, is_pub, tps, is_async) -> [
+            if body.len() == 1 [
+                match body[0].clone() [
+                    ExprStmt(e) -> [
+                        match e [
+                            NullLit -> [
+                                end false
+                            ]
+                            _ -> [
+                            ]
+                        ]
+                    ]
+                    _ -> [
+                    ]
+                ]
+            ]
+            end true
+        ]
+        _ -> [
+            end false
+        ]
+    ]
+]
+
+fun sd_uses_ui(source: Str) -> Bool [
+    let t = an_lex(sd_no_use(source))
+    let i = 0
+    while i < t.texts.len() [
+        if t.texts[i] == "ui_window" [
+            end true
+        ]
+        i = i + 1
+    ]
+    end false
+]
+
+!!! Numery parametrow listowych, do ktorych funkcja dopisuje (Swift: `inout`).
+fun sd_mutated(params: List<Param>, body: List<Stmt>) -> Str [
+    let marks = ""
+    let at = 0
+    let i = 0
+    while i < params.len() [
+        let p = params[i].clone()
+        i = i + 1
+        if p.name == "self" [
+            continue
+        ]
+        let kind = ""
+        match p.type_ref.clone() [
+            Some(ty) -> [
+                kind = ty.name.clone()
+            ]
+            None -> [
+            ]
+        ]
+        if (kind == "List" or kind == "Dict") and sd_writes(body.clone(), p.name.clone()) [
+            marks = marks + " " + at.to_string()
+        ]
+        at = at + 1
+    ]
+    end marks
+]
+
+fun sd_grows(callee: Expr, name: Str) -> Bool [
+    match callee [
+        Attr(target, m) -> [
+            end (m == "push" or m == "insert") and expr_as_ident_name(target.clone()) == name
+        ]
+        _ -> [
+            end false
+        ]
+    ]
+]
+
+fun sd_writes(body: List<Stmt>, name: Str) -> Bool [
+    let i = 0
+    while i < body.len() [
+        match body[i].clone() [
+            ExprStmt(e) -> [
+                match e [
+                    Call(c, a) -> [
+                        if sd_grows(c.clone(), name.clone()) [
+                            end true
+                        ]
+                    ]
+                    _ -> [
+                    ]
+                ]
+            ]
+            AssignStmt(target, op, value) -> [
+                match target.clone() [
+                    Index(base, at) -> [
+                        if expr_as_ident_name(base.clone()) == name [
+                            end true
+                        ]
+                    ]
+                    _ -> [
+                    ]
+                ]
+            ]
+            IfStmt(cond, then, elifs, other) -> [
+                if sd_writes(then.clone(), name.clone()) [
+                    end true
+                ]
+                let k = 0
+                while k < elifs.len() [
+                    if sd_writes(elifs[k].body.clone(), name.clone()) [
+                        end true
+                    ]
+                    k = k + 1
+                ]
+                match other.clone() [
+                    Some(eb) -> [
+                        if sd_writes(eb.clone(), name.clone()) [
+                            end true
+                        ]
+                    ]
+                    None -> [
+                    ]
+                ]
+            ]
+            WhileStmt(cond, inner) -> [
+                if sd_writes(inner.clone(), name.clone()) [
+                    end true
+                ]
+            ]
+            ForStmt(v, it, inner) -> [
+                if sd_writes(inner.clone(), name.clone()) [
+                    end true
+                ]
+            ]
+            _ -> [
+            ]
+        ]
+        i = i + 1
+    ]
+    end false
+]
+
+impl SdGen [
+    !!! Zbiera deklaracje, ktore wplywaja na tlumaczenie wywolan.
+    fun scan(self, body: List<Stmt>) [
+        let i = 0
+        while i < body.len() [
+            match body[i].clone() [
+                FunDecl(name, ps, ret, inner, is_pub, tps, is_async) -> [
+                    self.own.insert(name.clone(), true)
+                    let marks = sd_mutated(ps.clone(), inner.clone())
+                    if marks != "" [
+                        self.mutated.insert(name.clone(), marks)
+                    ]
+                ]
+                EnumDecl(name, vs, derives) -> [
+                    let k = 0
+                    while k < vs.len() [
+                        if vs[k].fields.len() > 0 [
+                            self.variants.insert(vs[k].name.clone(), name.clone())
+                        ]
+                        k = k + 1
+                    ]
+                ]
+                ImplDecl(name, methods, tps) -> [
+                    let is_trait = str_starts_with(name.clone(), "@trait:")
+                    let tn = ""
+                    if is_trait [
+                        let full: Str = name.clone()
+                        tn = full.slice(7, full.len())
+                    ]
+                    let listed = ""
+                    let k = 0
+                    while k < methods.len() [
+                        let m = sd_fun_name(methods[k].clone())
+                        self.own.insert(m.clone(), true)
+                        if is_trait and sd_has_body(methods[k].clone()) [
+                            listed = listed + " " + m
+                            self.traits.insert(tn + "." + m, methods[k].clone())
+                        ]
+                        k = k + 1
+                    ]
+                    if is_trait [
+                        self.trait_names.insert(tn.clone(), listed)
+                    ]
+                ]
+                _ -> [
+                ]
+            ]
+            i = i + 1
+        ]
+    ]
+
+    fun fail(self, what: Str) [
+        if self.error == "" [
+            self.error = what
+            self.error_line = self.line
+        ]
+    ]
+
+    fun pad(self) -> Str [
+        let out = ""
+        let i = 0
+        while i < self.indent [
+            out = out + "    "
+            i = i + 1
+        ]
+        end out
+    ]
+
+    fun emit(self, text: Str) [
+        self.out.push(self.pad() + text)
+    ]
+
+    !!! Ustawia wynik na linii zrodlowej biezacej instrukcji (puste linie).
+    fun sync(self, stmt: Stmt) [
+        let tag = stmt_tag(stmt)
+        let k = self.idx
+        while k < self.tags.len() and k < self.idx + 8 [
+            if self.tags[k].clone() == tag [
+                self.line = self.prog_lines[k]
+                self.idx = k + 1
+                while self.out.len() < self.line - 1 [
+                    self.out.push("")
+                ]
+                break
+            ]
+            k = k + 1
+        ]
+    ]
+
+    fun user_has(self, name: Str) -> Bool [
+        end self.own.contains(name)
+    ]
+
+    fun list(self, items: List<Expr>) -> Str [
+        let out = ""
+        let i = 0
+        while i < items.len() [
+            if i > 0 [
+                out = out + ", "
+            ]
+            out = out + self.expr(items[i].clone())
+            i = i + 1
+        ]
+        end out
+    ]
+
+    fun rt(self, name: Str, args: Str) -> Str [
+        if self.t == "csharp" [
+            end "HksRt." + name + "(" + args + ")"
+        ]
+        end "hks" + name + "(" + args + ")"
+    ]
+
+    fun method(self, callee: Expr, args: List<Expr>) -> Str [
+        match callee [
+            Attr(target, m) -> [
+                let x = self.expr(target)
+                let a = self.list(args.clone())
+                let n = args.len()
+                if not self.user_has(m.clone()) [
+                    if m == "push" and n == 1 [
+                        if self.t == "csharp" [ end x + ".Add(" + a + ")" ]
+                        if self.t == "kotlin" [ end x + ".add(" + a + ")" ]
+                        end x + ".append(" + a + ")"
+                    ]
+                    if m == "send" and n == 1 [
+                        if self.t == "csharp" [ end x + ".Add(" + a + ")" ]
+                        if self.t == "kotlin" [ end x + ".put(" + a + ")" ]
+                    ]
+                    if m == "recv" and n == 0 [
+                        if self.t == "csharp" [ end x + ".Take()" ]
+                        if self.t == "kotlin" [ end x + ".take()" ]
+                    ]
+                    if m == "len" and n == 0 [ end self.rt("Len", x) ]
+                    if m == "to_string" and n == 0 [ end self.rt("S", x) ]
+                    if m == "clone" and n == 0 [ end self.rt("Clone", x) ]
+                    if m == "keys" and n == 0 [ end self.rt("Keys", x) ]
+                    if (m == "contains" or m == "contains_key") and n == 1 [ end self.rt("Contains", x + ", " + a) ]
+                    if m == "fetch" and n == 1 [ end self.rt("Fetch", x + ", " + a) ]
+                    if m == "insert" and n == 2 [ end x + "[" + self.expr(args[0].clone()) + "] = " + self.expr(args[1].clone()) ]
+                    if m == "char_at" and n == 1 [ end self.rt("CharAt", x + ", " + a) ]
+                    if m == "slice" and n == 2 [ end self.rt("Slice", x + ", " + a) ]
+                ]
+                end x + "." + sd_name(m, self.t.clone()) + "(" + a + ")"
+            ]
+            _ -> [
+                end ""
+            ]
+        ]
+    ]
+
+    fun call(self, callee: Expr, args: List<Expr>) -> Str [
+        let name = expr_as_ident_name(callee.clone())
+        let a = self.list(args.clone())
+        let n = args.len()
+        if name == "" [
+            let m = self.method(callee.clone(), args)
+            if m != "" [
+                end m
+            ]
+            end "(" + self.expr(callee) + ")(" + a + ")"
+        ]
+        if not self.user_has(name.clone()) [
+            if name == "log" or name == "elog" [
+                if self.t == "csharp" [
+                    if name == "log" [ end "HksRt.Log(" + a + ")" ]
+                    end "HksRt.Elog(" + a + ")"
+                ]
+                end "hks" + name + "(" + a + ")"
+            ]
+            if name == "some" and n == 1 [ end a ]
+            if name == "none" and n == 0 [
+                if self.t == "swift" [ end "nil" ]
+                end "null"
+            ]
+            if name == "dict" and n == 0 [
+                if self.t == "csharp" [ end "new()" ]
+                if self.t == "kotlin" [ end "mutableMapOf()" ]
+                end "[:]"
+            ]
+            if name == "range" and n == 2 [
+                let lo = self.expr(args[0].clone())
+                let hi = self.expr(args[1].clone())
+                if self.t == "csharp" [ end "HksRt.Range(" + lo + ", " + hi + ")" ]
+                if self.t == "kotlin" [ end "(" + lo + " until " + hi + ")" ]
+                end "stride(from: " + lo + ", to: " + hi + ", by: 1)"
+            ]
+            if str_starts_with(name.clone(), "ui_") and sd_api_row(name.clone()) != "" [
+                let short: Str = name.slice(3, name.len())
+                if short == "checked" and self.t == "csharp" [
+                    short = "@checked"
+                ]
+                end "HksUi." + short + "(" + a + ")"
+            ]
+            if not str_starts_with(name.clone(), "json_") and sd_api_row(name.clone()) != "" [
+                end self.rt(name, a)
+            ]
+            if name == "ok" and n == 1 [
+                if self.t == "csharp" [ end "(true, " + a + ", default)" ]
+                if self.t == "kotlin" [ end "Triple(true, " + a + ", null)" ]
+                end "(true, " + a + ", nil)"
+            ]
+            if name == "err" and n == 1 [
+                if self.t == "csharp" [ end "(false, default, " + a + ")" ]
+                if self.t == "kotlin" [ end "Triple(false, null, " + a + ")" ]
+                end "(false, nil, " + a + ")"
+            ]
+            if name == "chan" [
+                if self.t == "csharp" [ end "new()" ]
+                if self.t == "kotlin" [ end "java.util.concurrent.LinkedBlockingQueue()" ]
+                self.fail("kanaly nie sa jeszcze obslugiwane w Swifcie")
+            ]
+
+            if name == "__fmt" or name == "__native__" [
+                self.fail("`" + name + "` nie jest jeszcze obslugiwane w tym celu")
+            ]
+        ]
+        if self.t == "swift" [
+            match self.mutated.fetch(name.clone()) [
+                Some(marks) -> [
+                    let parts = ""
+                    let i = 0
+                    while i < n [
+                        if i > 0 [
+                            parts = parts + ", "
+                        ]
+                        if sd_in(i.to_string(), marks.clone()) [
+                            parts = parts + "&"
+                        ]
+                        parts = parts + self.expr(args[i].clone())
+                        i = i + 1
+                    ]
+                    a = parts
+                ]
+                None -> [
+                ]
+            ]
+        ]
+        if self.t == "csharp" and sd_is_upper(name.clone()) and not self.user_has(name.clone()) [
+            let made = "new " + name + "(" + a + ")"
+            match self.variants.fetch(name.clone()) [
+                Some(en) -> [
+                    end "((" + en + ")" + made + ")"
+                ]
+                None -> [
+                    end made
+                ]
+            ]
+        ]
+        if self.t == "kotlin" [
+            match self.variants.fetch(name.clone()) [
+                Some(en) -> [
+                    end "(" + name + "(" + a + ") as " + en + ")"
+                ]
+                None -> [
+                ]
+            ]
+        ]
+        end sd_name(name, self.t.clone()) + "(" + a + ")"
+    ]
+
+    fun lambda(self, params: List<Param>, body: List<Stmt>) -> Str [
+        let names = ""
+        let i = 0
+        while i < params.len() [
+            let p = params[i].clone()
+            let one = sd_name(p.name.clone(), self.t.clone())
+            let ty = sd_type_opt(p.type_ref.clone(), self.t.clone())
+            if ty != "" [
+                if self.t == "csharp" [
+                    one = ty + " " + one
+                ] else [
+                    one = one + ": " + ty
+                ]
+            ]
+            if i > 0 [
+                names = names + ", "
+            ]
+            names = names + one
+            i = i + 1
+        ]
+        !! krotka lambda `fn(x) x + 1`
+        if body.len() == 1 [
+            match body[0].clone() [
+                ReturnStmt(rv) -> [
+                    match rv [
+                        Some(e) -> [
+                            let v = self.expr(e)
+                            if self.t == "csharp" [ end "(" + names + ") => " + v ]
+                            if self.t == "kotlin" [ end "{ " + names + " -> " + v + " }" ]
+                            if names == "" [ end "{ " + v + " }" ]
+                            end "{ " + names + " in " + v + " }"
+                        ]
+                        None -> [
+                        ]
+                    ]
+                ]
+                _ -> [
+                ]
+            ]
+        ]
+        let saved = self.out
+        let saved_indent = self.indent
+        let saved_recv = self.receiver
+        self.out = []
+        self.receiver = "@lambda"
+        self.block(body)
+        let inner = ""
+        let k = 0
+        while k < self.out.len() [
+            if self.out[k].clone() != "" [
+                inner = inner + self.out[k].clone() + "\n"
+            ]
+            k = k + 1
+        ]
+        self.out = saved
+        self.indent = saved_indent
+        self.receiver = saved_recv
+        let close = self.pad() + "}"
+        if self.t == "csharp" [ end "(" + names + ") => {\n" + inner + close ]
+        if self.t == "kotlin" [ end "hks@{ " + names + " ->\n" + inner + close ]
+        if names == "" [ end "{\n" + inner + close ]
+        end "{ " + names + " in\n" + inner + close
+    ]
+
+    fun expr(self, e: Expr) -> Str [
+        let t: Str = self.t.clone()
+        match e [
+            NumberLit(v) -> [
+                end v
+            ]
+            StringLit(v, is_doc) -> [
+                end "\"" + sd_escape(v, t) + "\""
+            ]
+            BoolLit(b) -> [
+                let flag: Bool = b.clone()
+                if flag [
+                    end "true"
+                ]
+                end "false"
+            ]
+            NullLit -> [
+                if t == "swift" [ end "nil" ]
+                end "null"
+            ]
+            IdentExpr(nm) -> [
+                if nm == "self" [
+                    if t == "swift" [ end "self" ]
+                    end "this"
+                ]
+                if nm == "none" [
+                    if t == "swift" [ end "nil" ]
+                    end "null"
+                ]
+                end sd_name(nm, t)
+            ]
+            ListLit(items) -> [
+                if t == "kotlin" [ end "mutableListOf(" + self.list(items) + ")" ]
+                if t == "swift" [ end "[" + self.list(items) + "]" ]
+                if items.len() == 0 [ end "new()" ]
+                end "HksRt.L(" + self.list(items) + ")"
+            ]
+            TupleLit(items) -> [
+                if t == "kotlin" [
+                    if items.len() == 2 [ end "Pair(" + self.list(items) + ")" ]
+                    if items.len() == 3 [ end "Triple(" + self.list(items) + ")" ]
+                    self.fail("krotki dluzsze niz 3 elementy nie maja odpowiednika w Kotlinie")
+                ]
+                end "(" + self.list(items) + ")"
+            ]
+            TypeApp(inner, targs) -> [
+                end self.expr(inner)
+            ]
+            Lambda(params, ret, body) -> [
+                end self.lambda(params, body)
+            ]
+            BinOp(op, l, r) -> [
+                let o = op.clone()
+                if o == "and" [ o = "&&" ]
+                if o == "or" [ o = "||" ]
+                end "(" + self.expr(l) + " " + o + " " + self.expr(r) + ")"
+            ]
+            UnaryOp(op, x) -> [
+                if op == "not" [ end "!(" + self.expr(x) + ")" ]
+                if op == "await" [
+                    if t == "kotlin" [ end "hksAwait(" + self.expr(x) + ")" ]
+                    if t == "swift" [ end "await hksAwait(" + self.expr(x) + ")" ]
+                    end "await " + self.expr(x)
+                ]
+                if op == "spawn" [
+                    let work = self.expr(x)
+                    if t == "kotlin" [ end "java.util.concurrent.CompletableFuture.supplyAsync { " + work + " }" ]
+                    if t == "swift" [ end "Task { " + work + " }" ]
+                    end "System.Threading.Tasks.Task.Run(() => " + work + ")"
+                ]
+                end op + self.expr(x)
+            ]
+            Call(callee, args) -> [
+                end self.call(callee, args)
+            ]
+            Index(target, i) -> [
+                end self.expr(target) + "[" + self.expr(i) + "]"
+            ]
+            Attr(target, nm) -> [
+                end self.expr(target) + "." + sd_name(nm, t)
+            ]
+            Cast(inner, ty) -> [
+                let to = sd_type(ty.clone(), t.clone())
+                let v = self.expr(inner)
+                if ty.name == "Str" [ end self.rt("S", v) ]
+                if t == "csharp" [ end "((" + to + ")(" + v + "))" ]
+                if t == "kotlin" [ end "(" + v + ").to" + to + "()" ]
+                end to + "(" + v + ")"
+            ]
+            TryOp(x) -> [
+                end self.try_value(x)
+            ]
+        ]
+    ]
+
+    !!! `wyrazenie?` - przed biezaca instrukcja sprawdza blad i zwraca go wyzej.
+    fun try_value(self, x: Expr) -> Str [
+        if not self.in_result [
+            self.fail("operator `?` tylko w funkcji zwracajacej `Result`")
+        ]
+        let inner = self.expr(x)
+        self.tmp = self.tmp + 1
+        let v = "hksT" + self.tmp.to_string()
+        if self.t == "csharp" [
+            self.emit("var " + v + " = " + inner + "; if (!" + v + ".Item1) return (false, default, " + v + ".Item3);")
+            end v + ".Item2"
+        ]
+        if self.t == "kotlin" [
+            self.emit("val " + v + " = " + inner + "; if (!" + v + ".first) return Triple(false, null, " + v + ".third)")
+            end v + ".second!!"
+        ]
+        self.emit("let " + v + " = " + inner + "; if !" + v + ".0 { return (false, nil, " + v + ".2) }")
+        end v + ".1!"
+    ]
+
+    fun block(self, body: List<Stmt>) [
+        self.indent = self.indent + 1
+        let i = 0
+        while i < body.len() [
+            self.stmt(body[i].clone())
+            i = i + 1
+        ]
+        self.indent = self.indent - 1
+    ]
+
+    !!! `kw cond {` - C#/Kotlin w nawiasach, Swift bez.
+    fun head_cond(self, kw: Str, cond: Expr) -> Str [
+        let c = self.expr(cond)
+        if self.t == "swift" [
+            end kw + " " + c + " {"
+        ]
+        end kw + " (" + c + ") {"
+    ]
+
+    fun semi(self) -> Str [
+        if self.t == "csharp" [
+            end ";"
+        ]
+        end ""
+    ]
+
+    fun params(self, params: List<Param>) -> Str [
+        let out = ""
+        let i = 0
+        while i < params.len() [
+            let p = params[i].clone()
+            i = i + 1
+            if p.name == "self" [
+                continue
+            ]
+            let ty = sd_type_opt(p.type_ref.clone(), self.t.clone())
+            let nm = sd_name(p.name.clone(), self.t.clone())
+            let one = nm + ": " + ty
+            if self.t == "swift" and sd_in((i - 1).to_string(), self.marks) [
+                ty = "inout " + ty
+            ]
+            if self.t == "csharp" [
+                one = ty + " " + nm
+            ]
+            if self.t == "swift" [
+                one = "_ " + nm + ": " + ty
+            ]
+            match p.default_expr.clone() [
+                Some(d) -> [
+                    one = one + " = " + self.expr(d)
+                ]
+                None -> [
+                ]
+            ]
+            if out != "" [
+                out = out + ", "
+            ]
+            out = out + one
+        ]
+        end out
+    ]
+
+    fun fun_decl(self, name: Str, params: List<Param>, ret: Option<TypeRef>, body: List<Stmt>, is_async: Bool, generics: List<Str>) [
+        let recv: Str = self.receiver.clone()
+        if recv == "@lambda" [
+            self.fail("zagniezdzone `fun` - uzyj lambdy `fn(...) [ ... ]`")
+        ]
+        let nested = self.indent > 0 and recv == ""
+        let has_self = params.len() > 0 and params[0].name == "self"
+        let rt = sd_type_opt(ret.clone(), self.t.clone())
+        let nm = sd_name(name.clone(), self.t.clone())
+        self.marks = ""
+        match self.mutated.fetch(name.clone()) [
+            Some(found) -> [
+                self.marks = found.clone()
+            ]
+            None -> [
+            ]
+        ]
+        let ps = self.params(params)
+        self.marks = ""
+        let g = ""
+        if generics.len() > 0 [
+            g = "<" + str_join(generics.clone(), ", ") + ">"
+        ]
+        let was_result = self.in_result
+        self.in_result = false
+        match ret.clone() [
+            Some(rtype) -> [
+                self.in_result = rtype.name == "Result"
+            ]
+            None -> [
+            ]
+        ]
+        let head = ""
+        let close = "}"
+        if self.t == "csharp" [
+            let r = rt.clone()
+            if r == "" [
+                r = "void"
+            ]
+            if is_async [
+                if rt == "" [
+                    r = "async System.Threading.Tasks.Task"
+                ] else [
+                    r = "async System.Threading.Tasks.Task<" + rt + ">"
+                ]
+            ]
+            if name == "main" and recv == "" and not nested [
+                nm = "Main"
+            ]
+            let st = "static "
+            if has_self [
+                st = ""
+            ]
+            if name == "main" and recv == "" and self.ui [
+                st = "static "
+                nm = "Main"
+            ]
+            let attr = ""
+            if nm == "Main" and self.ui [
+                attr = "[System.STAThread] "
+            ]
+            nm = nm + g
+            if nested [
+                head = r + " " + nm + "(" + ps + ") {"
+            ] elif recv != "" [
+                head = "public " + st + r + " " + nm + "(" + ps + ") {"
+            ] else [
+                head = "public static partial class Hks { " + attr + "public " + st + r + " " + nm + "(" + ps + ") {"
+                close = "} }"
+            ]
+        ] elif self.t == "kotlin" [
+            let kw = "fun "
+            if g != "" [
+                kw = "fun " + g + " "
+            ]
+            if recv != "" [
+                if has_self [
+                    nm = recv + "." + nm
+                ] else [
+                    nm = recv + ".Companion." + nm
+                ]
+            ]
+            head = kw + nm + "(" + ps + ")"
+            if rt != "" [
+                head = head + ": " + rt
+            ]
+            head = head + " {"
+        ] else [
+            let st = ""
+            if recv != "" and not has_self [
+                st = "static "
+            ]
+            if name == "main" and recv == "" and self.ui [
+                nm = "hksMain"
+            ]
+            head = st + "func " + nm + g + "(" + ps + ")"
+            if is_async [
+                head = head + " async"
+            ]
+            if rt != "" [
+                head = head + " -> " + rt
+            ]
+            head = head + " {"
+        ]
+        self.emit(head)
+        let saved = self.receiver
+        self.receiver = ""
+        self.block(body)
+        self.receiver = saved
+        self.in_result = was_result
+        self.emit(close)
+    ]
+
+    fun match_stmt(self, subject: Expr, arms: List<MatchArm>) [
+        self.tmp = self.tmp + 1
+        let m = "hksM" + self.tmp.to_string()
+        let decl = "var "
+        if self.t == "kotlin" [
+            decl = "val "
+        ] elif self.t == "swift" [
+            decl = "let "
+        ]
+        let is_result = arms.len() > 0 and (arms[0].variant == "Ok" or arms[0].variant == "Err")
+        if self.t == "swift" and is_result [
+            let subj = self.expr(subject)
+            self.emit("let " + m + " = " + subj)
+            let i = 0
+            while i < arms.len() [
+                let arm = arms[i].clone()
+                let head = "if " + m + ".0 {"
+                let slot = ".1!"
+                if arm.variant != "Ok" [
+                    head = "if !" + m + ".0 {"
+                    slot = ".2!"
+                ]
+                if arm.variant == "_" [
+                    head = "do {"
+                ]
+                if i > 0 [
+                    head = "} else {"
+                ]
+                self.emit(head)
+                if arm.binds.len() > 0 and arm.binds[0] != "_" [
+                    self.emit("    let " + sd_name(arm.binds[0].clone(), self.t.clone()) + " = " + m + slot)
+                ]
+                self.block(arm.body.clone())
+                i = i + 1
+            ]
+            self.emit("}")
+        ] elif self.t == "swift" [
+            self.swift_match(subject, arms)
+        ] else [
+            let ln1 = decl + m + " = " + self.expr(subject) + self.semi()
+            self.emit(ln1)
+            let opened = false
+            let wild = false
+            let i = 0
+            while i < arms.len() [
+                let arm = arms[i].clone()
+                i = i + 1
+                let cond = ""
+                let binds: List<Str> = []
+                if arm.variant == "Ok" or arm.variant == "Err" [
+                    let good = arm.variant == "Ok"
+                    let flag = ".first"
+                    let slot = ".second!!"
+                    if not good [
+                        slot = ".third!!"
+                    ]
+                    let kw = "val "
+                    let end_mark = ""
+                    if self.t == "csharp" [
+                        flag = ".Item1"
+                        slot = ".Item2"
+                        if not good [
+                            slot = ".Item3"
+                        ]
+                        kw = "var "
+                        end_mark = ";"
+                    ]
+                    cond = m + flag
+                    if not good [
+                        cond = "!" + cond
+                    ]
+                    if arm.binds.len() > 0 and arm.binds[0] != "_" [
+                        binds.push(kw + sd_name(arm.binds[0].clone(), self.t.clone()) + " = " + m + slot + end_mark)
+                    ]
+                ] elif arm.variant == "_" [
+                    wild = true
+                ] elif arm.variant == "Some" [
+                    let b = "_"
+                    if arm.binds.len() > 0 [
+                        b = arm.binds[0].clone()
+                    ]
+                    if self.t == "csharp" [
+                        self.tmp = self.tmp + 1
+                        let v = "hksV" + self.tmp.to_string()
+                        cond = m + " is {} " + v
+                        if b != "_" [
+                            binds.push("var " + sd_name(b, self.t.clone()) + " = " + v + ";")
+                        ]
+                    ] else [
+                        cond = m + " != null"
+                        if b != "_" [
+                            binds.push("val " + sd_name(b, self.t.clone()) + " = " + m)
+                        ]
+                    ]
+                ] elif arm.variant == "None" [
+                    cond = m + " == null"
+                ] elif arm.binds.len() > 0 [
+                    self.tmp = self.tmp + 1
+                    let v = "hksV" + self.tmp.to_string()
+                    if self.t == "csharp" [
+                        cond = m + " is " + arm.variant + " " + v
+                    ] else [
+                        cond = m + " is " + arm.variant
+                        v = m.clone()
+                    ]
+                    let k = 0
+                    while k < arm.binds.len() [
+                        if arm.binds[k] != "_" [
+                            let kw = "var "
+                            if self.t == "kotlin" [
+                                kw = "val "
+                            ]
+                            binds.push(kw + sd_name(arm.binds[k].clone(), self.t.clone()) + " = " + v + ".f" + k.to_string() + self.semi())
+                        ]
+                        k = k + 1
+                    ]
+                ] else [
+                    cond = m + " == " + arm.variant
+                ]
+                if cond == "" [
+                    if opened [
+                        self.emit("} else {")
+                    ] else [
+                        self.emit("{")
+                    ]
+                ] elif opened [
+                    self.emit("} else if (" + cond + ") {")
+                ] else [
+                    self.emit("if (" + cond + ") {")
+                ]
+                opened = true
+                self.indent = self.indent + 1
+                let j = 0
+                while j < binds.len() [
+                    self.emit(binds[j].clone())
+                    j = j + 1
+                ]
+                self.indent = self.indent - 1
+                self.block(arm.body.clone())
+                if wild [
+                    break
+                ]
+            ]
+            if opened [
+                !! HackerScript wymaga match wyczerpujacego - bez `_` domykamy wyjatkiem,
+                !! zeby cel widzial, ze kazda sciezka konczy sie wartoscia
+                if not wild [
+                    if self.t == "csharp" [
+                        self.emit("} else { throw new System.InvalidOperationException(\"match\"); }")
+                    ] else [
+                        self.emit("} else { error(\"match\") }")
+                    ]
+                ] else [
+                    self.emit("}")
+                ]
+            ]
+        ]
+    ]
+
+    fun swift_match(self, subject: Expr, arms: List<MatchArm>) [
+        let ln2 = "switch " + self.expr(subject) + " {"
+        self.emit(ln2)
+        let wild = false
+        let option = false
+        let i = 0
+        while i < arms.len() [
+            let arm = arms[i].clone()
+            i = i + 1
+            let label = "case ." + arm.variant + ":"
+            if arm.variant == "_" [
+                wild = true
+                label = "default:"
+            ] elif arm.variant == "Some" [
+                option = true
+                let b = "_"
+                if arm.binds.len() > 0 [
+                    b = arm.binds[0].clone()
+                ]
+                label = "case .some(let " + sd_name(b, self.t.clone()) + "):"
+                if b == "_" [
+                    label = "case .some:"
+                ]
+            ] elif arm.variant == "None" [
+                option = true
+                label = "case .none:"
+            ] elif arm.binds.len() > 0 [
+                let binds = ""
+                let k = 0
+                while k < arm.binds.len() [
+                    if k > 0 [
+                        binds = binds + ", "
+                    ]
+                    if arm.binds[k] == "_" [
+                        binds = binds + "_"
+                    ] else [
+                        binds = binds + "let " + sd_name(arm.binds[k].clone(), self.t.clone())
+                    ]
+                    k = k + 1
+                ]
+                label = "case ." + arm.variant + "(" + binds + "):"
+            ]
+            self.emit(label)
+            if arm.body.len() == 0 [
+                self.emit("    break")
+            ] else [
+                self.block(arm.body.clone())
+            ]
+        ]
+        self.emit("}")
+    ]
+
+    fun struct_decl(self, name: Str, fields: List<Param>) [
+        let decls = ""
+        let ps = ""
+        let sets = ""
+        let i = 0
+        while i < fields.len() [
+            let f = fields[i].clone()
+            let ty = sd_type_opt(f.type_ref.clone(), self.t.clone())
+            let nm = sd_name(f.name.clone(), self.t.clone())
+            let sep = ""
+            if i > 0 [
+                sep = ", "
+            ]
+            if self.t == "csharp" [
+                decls = decls + " public " + ty + " " + nm + ";"
+                ps = ps + sep + ty + " " + nm
+                sets = sets + " this." + nm + " = " + nm + ";"
+            ] elif self.t == "kotlin" [
+                ps = ps + sep + "var " + nm + ": " + ty
+            ] else [
+                decls = decls + " var " + nm + ": " + ty + ";"
+                ps = ps + sep + "_ " + nm + ": " + ty
+                sets = sets + " self." + nm + " = " + nm + ";"
+            ]
+            i = i + 1
+        ]
+        let copies = ""
+        let c = 0
+        while c < fields.len() [
+            if c > 0 [
+                copies = copies + ", "
+            ]
+            copies = copies + self.rt("Clone", sd_name(fields[c].name.clone(), self.t.clone()))
+            c = c + 1
+        ]
+        if self.t == "csharp" [
+            self.emit("public sealed partial record " + name + " {" + decls + " public " + name + "(" + ps + ") {" + sets + " } public object HksCopy() => new " + name + "(" + copies + "); }")
+        ] elif self.t == "kotlin" [
+            if fields.len() == 0 [
+                self.emit("class " + name + " { companion object }")
+            ] else [
+                self.emit("data class " + name + "(" + ps + ") { fun hksCopy() = " + name + "(" + copies + "); companion object }")
+            ]
+        ] else [
+            let same = "true"
+            let q = 0
+            while q < fields.len() [
+                let fname = sd_name(fields[q].name.clone(), self.t.clone())
+                same = same + " && a." + fname + " == b." + fname
+                q = q + 1
+            ]
+            self.emit("final class " + name + ": Equatable {" + decls + " init(" + ps + ") {" + sets + " } static func == (a: " + name + ", b: " + name + ") -> Bool { " + same + " } func hksAny() -> Any { " + name + "(" + copies + ") } }")
+            self.tail.push("extension " + name + ": HksCopyable {}")
+        ]
+    ]
+
+    fun enum_decl(self, name: Str, vs: List<EnumVariant>) [
+        let cases = ""
+        let i = 0
+        while i < vs.len() [
+            let v = vs[i].clone()
+            let ps = ""
+            let types = ""
+            let args = ""
+            let k = 0
+            while k < v.fields.len() [
+                let ty = sd_type(v.fields[k].clone(), self.t.clone())
+                let f = "f" + k.to_string()
+                let sep = ""
+                if k > 0 [
+                    sep = ", "
+                ]
+                if self.t == "csharp" [
+                    ps = ps + sep + ty + " " + f
+                ] elif self.t == "kotlin" [
+                    ps = ps + sep + "val " + f + ": " + ty
+                ] else [
+                    ps = ps + sep + "_ " + f + ": " + ty
+                ]
+                types = types + sep + ty
+                args = args + sep + f
+                k = k + 1
+            ]
+            if self.t == "csharp" [
+                if k == 0 [
+                    cases = cases + " public sealed record " + v.name + "Case : " + name + "; public static readonly " + name + " " + v.name + " = new " + v.name + "Case();"
+                ] else [
+                    cases = cases + " public sealed record " + v.name + "(" + ps + ") : " + name + ";"
+                ]
+            ] elif self.t == "kotlin" [
+                if k == 0 [
+                    self.tail.push("data object " + v.name + " : " + name)
+                ] else [
+                    self.tail.push("data class " + v.name + "(" + ps + ") : " + name)
+                ]
+            ] else [
+                if k == 0 [
+                    cases = cases + " case " + v.name + ";"
+                    self.tail.push("let " + v.name + " = " + name + "." + v.name)
+                ] else [
+                    cases = cases + " case " + v.name + "(" + types + ");"
+                    self.tail.push("func " + v.name + "(" + ps + ") -> " + name + " { return ." + v.name + "(" + args + ") }")
+                ]
+            ]
+            i = i + 1
+        ]
+        if self.t == "csharp" [
+            self.emit("public abstract partial record " + name + " {" + cases + " }")
+        ] elif self.t == "kotlin" [
+            self.emit("sealed interface " + name + " { companion object }")
+        ] else [
+            self.emit("indirect enum " + name + ": Equatable {" + cases + " }")
+        ]
+    ]
+
+    !!! `let`/`const`, takze na najwyzszym poziomie.
+    fun let_stmt(self, name: Str, ty: Option<TypeRef>, init: Option<Expr>, is_const: Bool) [
+        let tt = sd_type_opt(ty.clone(), self.t.clone())
+        let nm = sd_name(name.clone(), self.t.clone())
+        let value = ""
+        let guess = ""
+        match init [
+            Some(v) -> [
+                match v.clone() [
+                    NumberLit(num) -> [
+                        guess = "int"
+                        if str_contains(num, ".") [
+                            guess = "double"
+                        ]
+                    ]
+                    StringLit(sv, d) -> [
+                        guess = "string"
+                    ]
+                    BoolLit(b) -> [
+                        guess = "bool"
+                    ]
+                    _ -> [
+                    ]
+                ]
+                value = " = " + self.expr(v)
+            ]
+            None -> [
+            ]
+        ]
+        let top = self.indent == 0
+        if self.t == "csharp" [
+            let k = tt.clone()
+            if k == "" [
+                k = "var"
+            ]
+            if top [
+                if k == "var" [
+                    k = guess.clone()
+                ]
+                if k == "" [
+                    self.fail("zmienna globalna `" + name + "` wymaga typu")
+                ]
+                let ro = "static "
+                if is_const [
+                    ro = "static readonly "
+                ]
+                self.emit("public static partial class Hks { public " + ro + k + " " + nm + value + "; }")
+            ] else [
+                self.emit(k + " " + nm + value + ";")
+            ]
+        ] else [
+            let kw = "var "
+            if is_const [
+                kw = "val "
+                if self.t == "swift" [
+                    kw = "let "
+                ]
+            ]
+            let line = kw + nm
+            if tt != "" [
+                line = line + ": " + tt
+            ]
+            self.emit(line + value)
+        ]
+    ]
+
+    fun stmt(self, node: Stmt) [
+        self.sync(node.clone())
+        match node [
+            LetStmt(name, ty, init, is_const) -> [
+                self.let_stmt(name.clone(), ty.clone(), init.clone(), is_const.clone())
+            ]
+            AssignStmt(target, op, value) -> [
+                let ln3 = self.expr(target) + " " + op + " " + self.expr(value) + self.semi()
+                self.emit(ln3)
+            ]
+            FunDecl(name, params, ret, body, is_pub, tparams, is_async) -> [
+                self.fun_decl(name.clone(), params.clone(), ret.clone(), body.clone(), is_async.clone(), tp_names(tparams.clone()))
+            ]
+            IfStmt(cond, body, elifs, else_body) -> [
+                let ln4 = self.head_cond("if", cond)
+                self.emit(ln4)
+                self.block(body)
+                let i = 0
+                while i < elifs.len() [
+                    let arm = elifs[i].clone()
+                    let ln5 = self.head_cond("} else if", arm.cond.clone())
+                    self.emit(ln5)
+                    self.block(arm.body.clone())
+                    i = i + 1
+                ]
+                match else_body [
+                    Some(eb) -> [
+                        self.emit("} else {")
+                        self.block(eb)
+                    ]
+                    None -> [
+                    ]
+                ]
+                self.emit("}")
+            ]
+            WhileStmt(cond, body) -> [
+                let ln6 = self.head_cond("while", cond)
+                self.emit(ln6)
+                self.block(body)
+                self.emit("}")
+            ]
+            ForStmt(var, iterable, body) -> [
+                let it = self.expr(iterable)
+                if str_ends_with(it.clone(), ".items()") [
+                    it = it.slice(0, it.len() - 8)
+                ]
+                let names = for_var_names(var)
+                let v = sd_name(names[0].clone(), self.t.clone())
+                if names.len() == 2 [
+                    v = "(" + v + ", " + sd_name(names[1].clone(), self.t.clone()) + ")"
+                ]
+                if self.t == "csharp" [
+                    self.emit("foreach (var " + v + " in " + it + ") {")
+                ] elif self.t == "kotlin" [
+                    self.emit("for (" + v + " in " + it + ") {")
+                ] else [
+                    self.emit("for " + v + " in " + it + " {")
+                ]
+                self.block(body)
+                self.emit("}")
+            ]
+            ReturnStmt(val) -> [
+                let kw = "return"
+                if self.receiver == "@lambda" and self.t == "kotlin" [
+                    kw = "return@hks"
+                ]
+                match val [
+                    Some(v) -> [
+                        let ln7 = kw + " " + self.expr(v) + self.semi()
+                        self.emit(ln7)
+                    ]
+                    None -> [
+                        let ln8 = kw + self.semi()
+                        self.emit(ln8)
+                    ]
+                ]
+            ]
+            BreakStmt -> [
+                let ln9 = "break" + self.semi()
+                self.emit(ln9)
+            ]
+            ContinueStmt -> [
+                let ln10 = "continue" + self.semi()
+                self.emit(ln10)
+            ]
+            ExprStmt(e) -> [
+                let is_call = false
+                let is_doc = false
+                match e.clone() [
+                    Call(c, a) -> [
+                        is_call = true
+                    ]
+                    UnaryOp(op, x) -> [
+                        is_call = op == "await"
+                    ]
+                    StringLit(s, d) -> [
+                        is_doc = d.clone()
+                    ]
+                    _ -> [
+                    ]
+                ]
+                if is_call [
+                    let ln11 = self.expr(e) + self.semi()
+                    self.emit(ln11)
+                ] elif not is_doc [
+                    self.fail("wyrazenie jako instrukcja - nieznana skladnia")
+                ]
+            ]
+            StructDecl(name, fields, derives) -> [
+                self.struct_decl(name, fields)
+            ]
+            EnumDecl(name, vs, derives) -> [
+                self.enum_decl(name, vs)
+            ]
+            MatchStmt(subject, arms) -> [
+                self.match_stmt(subject, arms)
+            ]
+            ImplDecl(name, methods, tps) -> [
+                let nm: Str = name.clone()
+                !! sama deklaracja trait nie daje kodu
+                if not str_starts_with(nm.clone(), "@trait:") [
+                    let all: List<Stmt> = methods.clone()
+                    let trait_name = tp_trait_of(tps.clone())
+                    if trait_name != "" [
+                        let have = ""
+                        let j = 0
+                        while j < methods.len() [
+                            have = have + " " + sd_fun_name(methods[j].clone())
+                            j = j + 1
+                        ]
+                        match self.trait_names.fetch(trait_name.clone()) [
+                            Some(list) -> [
+                                let wanted = str_split(list.clone(), " ")
+                                let k = 0
+                                while k < wanted.len() [
+                                    if wanted[k] != "" and not sd_in(wanted[k].clone(), have.clone()) [
+                                        match self.traits.fetch(trait_name + "." + wanted[k].clone()) [
+                                            Some(def) -> [
+                                                all.push(def.clone())
+                                            ]
+                                            None -> [
+                                            ]
+                                        ]
+                                    ]
+                                    k = k + 1
+                                ]
+                            ]
+                            None -> [
+                            ]
+                        ]
+                    ]
+                    if self.t == "csharp" [
+                        self.emit("public partial record " + name + " {")
+                    ] elif self.t == "swift" [
+                        self.emit("extension " + name + " {")
+                    ]
+                    let saved = self.receiver
+                    let i = 0
+                    if self.t != "kotlin" [
+                        self.indent = self.indent + 1
+                    ]
+                    while i < all.len() [
+                        self.receiver = name.clone()
+                        self.stmt(all[i].clone())
+                        i = i + 1
+                    ]
+                    self.receiver = saved
+                    if self.t != "kotlin" [
+                        self.indent = self.indent - 1
+                        self.emit("}")
+                    ]
+                ]
+            ]
+            GetImportStmt(src, nm, ver, details) -> [
+                if str_ends_with(nm.clone(), ".jar") [
+                    self.fail("`get <" + src + ":" + nm + ">`: jary dodaje sie w Bit.hk, a `get <kotlin:pakiet.Klasa>` to import")
+                ] elif (src == "dotnet" and self.t == "csharp") [
+                    self.head.push("using " + nm + ";")
+                ] elif (src == "kotlin" and self.t == "kotlin") or (src == "swift" and self.t == "swift") [
+                    self.head.push("import " + nm)
+                ] elif not sd_in(src.clone(), "std core dotnet kotlin swift") [
+                    self.fail("`get <" + src + ":" + nm + ">` nie jest dostepne w tym celu")
+                ]
+            ]
+            IncludeStmt(p) -> [
+            ]
+            UsingStmt(v) -> [
+            ]
+            UseStmt(k, v) -> [
+            ]
+            GcPragma(g) -> [
+            ]
+            RegionBlock(sigs) -> [
+                self.fail("`region` (FFI) nie jest dostepne w tym celu")
+            ]
+            DirectBlock(ls) -> [
+                self.fail("`native`/`direct` nie jest dostepne w tym celu")
+            ]
+            ManualBlock(b) -> [
+                self.fail("`manual` nie jest dostepne w tym celu")
+            ]
+        ]
+    ]
+]
+
+fun sd_ui_runtime(t: Str) -> Str [
+    if t == "csharp" [
+        end sd_ui_csharp()
+    ]
+    if t == "kotlin" [
+        end sd_ui_kotlin()
+    ]
+    end sd_ui_swift()
+]
+
+!!! Funkcje pomocnicze - prywatne dla pliku, wiec nie koliduja miedzy plikami.
+fun sd_runtime_base(t: Str) -> Str [
+    if t == "csharp" [
+        end "file static class HksRt {\n    public static string S(object? v) => v is bool b ? (b ? \"true\" : \"false\") : v is double d && d == System.Math.Floor(d) && System.Math.Abs(d) < 1e15 ? d.ToString(\"0.0\", System.Globalization.CultureInfo.InvariantCulture) : System.Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture) ?? \"\";\n    static string J(object?[] a) => string.Join(\" \", System.Array.ConvertAll(a, S));\n    public static void Log(params object?[] a) => System.Console.WriteLine(J(a));\n    public static void Elog(params object?[] a) => System.Console.Error.WriteLine(J(a));\n    public static System.Collections.Generic.List<T> L<T>(params T[] a) => new(a);\n    public static System.Collections.Generic.IEnumerable<int> Range(int a, int b) { for (var i = a; i < b; i++) yield return i; }\n    public static int Len(string s) => s.Length;\n    public static int Len<T>(System.Collections.Generic.ICollection<T> c) => c.Count;\n    public static bool Contains(string s, string x) => s.Contains(x);\n    public static bool Contains<T>(System.Collections.Generic.List<T> l, T x) => l.Contains(x);\n    public static bool Contains<K, V>(System.Collections.Generic.Dictionary<K, V> d, K k) where K : notnull => d.ContainsKey(k);\n    public static V? Fetch<K, V>(System.Collections.Generic.Dictionary<K, V> d, K k) where K : notnull where V : class => d.TryGetValue(k, out var v) ? v : null;\n    public static V? Fetch<K, V>(System.Collections.Generic.Dictionary<K, V> d, K k, V? unused = null) where K : notnull where V : struct => d.TryGetValue(k, out var v) ? v : null;\n    public static System.Collections.Generic.List<K> Keys<K, V>(System.Collections.Generic.Dictionary<K, V> d) where K : notnull => new(d.Keys);\n    public static System.Collections.Generic.List<T> Clone<T>(System.Collections.Generic.List<T> l) => l.ConvertAll(Clone);\n    public static System.Collections.Generic.Dictionary<K, V> Clone<K, V>(System.Collections.Generic.Dictionary<K, V> d) where K : notnull { var r = new System.Collections.Generic.Dictionary<K, V>(); foreach (var p in d) r[p.Key] = Clone(p.Value); return r; }\n    public static T Clone<T>(T x) => x?.GetType().GetMethod(\"HksCopy\") is { } m ? (T)m.Invoke(x, null)! : x;\n    public static string CharAt(string s, int i) => s[i].ToString();\n    public static string Slice(string s, int a, int b) => s.Substring(a, b - a);\n    public static System.Collections.Generic.List<T> Slice<T>(System.Collections.Generic.List<T> l, int a, int b) => l.GetRange(a, b - a);\n    public static string str_join(System.Collections.Generic.List<string> l, string s) => string.Join(s, l);\n    public static System.Collections.Generic.List<string> str_split(string s, string d) => new(s.Split(d));\n    public static string str_trim(string s) => s.Trim();\n    public static bool str_contains(string s, string x) => s.Contains(x);\n    public static bool str_starts_with(string s, string x) => s.StartsWith(x, System.StringComparison.Ordinal);\n    public static bool str_ends_with(string s, string x) => s.EndsWith(x, System.StringComparison.Ordinal);\n    public static string str_replace(string s, string a, string b) => s.Replace(a, b);\n    public static int? str_to_int(string s) => int.TryParse(s, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var n) ? n : null;\n    public static string str_lower(string s) => s.ToLowerInvariant();\n    public static string str_upper(string s) => s.ToUpperInvariant();\n}\n"
+    ]
+    if t == "kotlin" [
+        end "private fun hksS(v: Any?): String = v.toString()\nprivate fun hkslog(vararg a: Any?) = println(a.joinToString(\" \"))\nprivate fun hkselog(vararg a: Any?) = System.err.println(a.joinToString(\" \"))\nprivate fun hksLen(s: String): Int = s.length\nprivate fun hksLen(c: Collection<*>): Int = c.size\nprivate fun hksLen(m: Map<*, *>): Int = m.size\nprivate fun hksContains(s: String, x: String): Boolean = s.contains(x)\nprivate fun <T> hksContains(c: Collection<T>, x: T): Boolean = c.contains(x)\nprivate fun <K, V> hksContains(m: Map<K, V>, k: K): Boolean = m.containsKey(k)\nprivate fun <K, V> hksFetch(m: Map<K, V>, k: K): V? = m[k]\nprivate fun <K, V> hksKeys(m: Map<K, V>): MutableList<K> = m.keys.toMutableList()\nprivate fun <T> hksClone(l: MutableList<T>): MutableList<T> = l.map { hksClone(it) }.toMutableList()\nprivate fun <K, V> hksClone(m: MutableMap<K, V>): MutableMap<K, V> = m.mapValues { hksClone(it.value) }.toMutableMap()\n@Suppress(\"UNCHECKED_CAST\") private fun <T> hksClone(x: T): T { val m = (x as Any?)?.javaClass?.methods?.find { it.name == \"hksCopy\" }; return if (m != null) m.invoke(x) as T else x }\nprivate fun <T> hksAwait(f: java.util.concurrent.Future<T>): T = f.get()\nprivate fun <T> hksAwait(x: T): T = x\nprivate fun hksCharAt(s: String, i: Int): String = s[i].toString()\nprivate fun hksSlice(s: String, a: Int, b: Int): String = s.substring(a, b)\nprivate fun <T> hksSlice(l: List<T>, a: Int, b: Int): MutableList<T> = l.subList(a, b).toMutableList()\nprivate fun hksstr_join(l: List<String>, s: String): String = l.joinToString(s)\nprivate fun hksstr_split(s: String, d: String): MutableList<String> = s.split(d).toMutableList()\nprivate fun hksstr_trim(s: String): String = s.trim()\nprivate fun hksstr_contains(s: String, x: String): Boolean = s.contains(x)\nprivate fun hksstr_starts_with(s: String, x: String): Boolean = s.startsWith(x)\nprivate fun hksstr_ends_with(s: String, x: String): Boolean = s.endsWith(x)\nprivate fun hksstr_replace(s: String, a: String, b: String): String = s.replace(a, b)\nprivate fun hksstr_to_int(s: String): Int? = s.toIntOrNull()\nprivate fun hksstr_lower(s: String): String = s.lowercase()\nprivate fun hksstr_upper(s: String): String = s.uppercase()\n"
+    ]
+    end "fileprivate func hksS<T>(_ v: T) -> String { String(describing: v) }\nfileprivate func hkslog(_ a: Any...) { print(a.map { String(describing: $0) }.joined(separator: \" \")) }\nfileprivate func hkselog(_ a: Any...) { FileHandle.standardError.write((a.map { String(describing: $0) }.joined(separator: \" \") + \"\\n\").data(using: .utf8)!) }\nfileprivate func hksLen<C: Collection>(_ c: C) -> Int { c.count }\nfileprivate func hksContains(_ s: String, _ x: String) -> Bool { s.contains(x) }\nfileprivate func hksContains<T: Equatable>(_ a: [T], _ x: T) -> Bool { a.contains(x) }\nfileprivate func hksContains<K, V>(_ d: [K: V], _ k: K) -> Bool { d[k] != nil }\nfileprivate func hksFetch<K, V>(_ d: [K: V], _ k: K) -> V? { d[k] }\nfileprivate func hksKeys<K, V>(_ d: [K: V]) -> [K] { Array(d.keys) }\nfileprivate func hksClone<T>(_ x: T) -> T { if let c = x as? HksCopyable { return c.hksAny() as! T }; return x }\nfileprivate func hksClone<T>(_ a: [T]) -> [T] { a.map { hksClone($0) } }\nfileprivate func hksAwait<T>(_ t: Task<T, Never>) async -> T { await t.value }\nfileprivate func hksAwait<T>(_ x: T) async -> T { x }\nfileprivate func hksCharAt(_ s: String, _ i: Int) -> String { String(Array(s)[i]) }\nfileprivate func hksSlice(_ s: String, _ a: Int, _ b: Int) -> String { String(Array(s)[a..<b]) }\nfileprivate func hksSlice<T>(_ l: [T], _ a: Int, _ b: Int) -> [T] { Array(l[a..<b]) }\nfileprivate func hksstr_join(_ a: [String], _ s: String) -> String { a.joined(separator: s) }\nfileprivate func hksstr_split(_ s: String, _ d: String) -> [String] { s.components(separatedBy: d) }\nfileprivate func hksstr_trim(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }\nfileprivate func hksstr_contains(_ s: String, _ x: String) -> Bool { s.contains(x) }\nfileprivate func hksstr_starts_with(_ s: String, _ x: String) -> Bool { s.hasPrefix(x) }\nfileprivate func hksstr_ends_with(_ s: String, _ x: String) -> Bool { s.hasSuffix(x) }\nfileprivate func hksstr_replace(_ s: String, _ a: String, _ b: String) -> String { s.replacingOccurrences(of: a, with: b) }\nfileprivate func hksstr_to_int(_ s: String) -> Int? { Int(s) }\nfileprivate func hksstr_lower(_ s: String) -> String { s.lowercased() }\nfileprivate func hksstr_upper(_ s: String) -> String { s.uppercased() }\n"
+]
+
+fun sd_runtime(t: Str) -> Str [
+    let base = sd_runtime_base(t.clone())
+    if t == "csharp" [
+        !! funkcje biblioteki ida do klasy HksRt (przed jej zamykajaca klamra)
+        end base.slice(0, base.len() - 2) + sd_lib_csharp() + "}\n"
+    ]
+    if t == "kotlin" [
+        end base + sd_lib_kotlin()
+    ]
+    end base + sd_lib_swift()
+]
+
+!!! Zrodla pozostalych plikow projektu.
+fun sd_siblings(files: List<Str>, skip: Int) -> List<Str> [
+    let out: List<Str> = []
+    let i = 0
+    while i < files.len() [
+        if i != skip [
+            out.push(an_source(files[i].clone()))
+        ]
+        i = i + 1
+    ]
+    end out
+]
+
+!!! Punkt wejscia: `target` = "kotlin" | "csharp" | "swift".
+fun sd_translate(source: Str, target: Str) -> SdResult [
+    end sd_translate_project(source, target, [])
+]
+
+!!! `others`: pozostale pliki projektu (warianty enumow, traity, parametry zmieniane w Swifcie).
+fun sd_translate_project(user_source: Str, kind: Str, user_others: List<Str>) -> SdResult [
+    !! "kotlin-app" = projekt Androida: MainActivity powstaje takze bez ui_window
+    let target: Str = kind.clone()
+    let app = kind == "kotlin-app"
+    if app [
+        target = "kotlin"
+    ]
+    let source: Str = user_source.clone()
+    let others: List<Str> = user_others.clone()
+    let uses_json = str_contains(source.clone(), "json_")
+    let i0 = 0
+    while i0 < others.len() [
+        if str_contains(others[i0].clone(), "json_") [
+            uses_json = true
+        ]
+        i0 = i0 + 1
+    ]
+    if uses_json [
+        !! JSON trafia na koniec pliku z `fun main`, wiec numery linii uzytkownika zostaja
+        if str_contains(user_source.clone(), "fun main(") [
+            source = source + "\n" + sd_json_prelude()
+        ] else [
+            others.push(sd_json_prelude())
+        ]
+    ]
+    let parsed = parse_checked(source)
+    if parsed.errors.len() > 0 [
+        let d = parsed.errors[0].clone()
+        end SdResult(false, "", d.message.clone(), d.line)
+    ]
+    let prog = parsed.program
+    let checker = sd_new_check(parsed.program.lines.clone(), parsed.program.tags.clone())
+    let c = 0
+    while c < others.len() [
+        let other = parse_checked(others[c].clone())
+        checker.declare(other.program.body.clone())
+        c = c + 1
+    ]
+    checker.declare(parsed.program.body.clone())
+    let s = 0
+    while s < parsed.program.body.len() [
+        checker.stmt(parsed.program.body[s].clone())
+        s = s + 1
+    ]
+    if checker.error != "" [
+        end SdResult(false, "", checker.error.clone(), checker.error_line)
+    ]
+    let toks = an_lex(sd_no_use(source.clone()))
+    let q = 0
+    while q + 1 < toks.texts.len() [
+        let w: Str = toks.texts[q].clone()
+        let nx: Str = toks.texts[q + 1].clone()
+        if w == "&&" or w == "||" or (w == "&" and nx == "&") or (w == "|" and nx == "|") [
+            end SdResult(false, "", "uzyj `and` / `or` zamiast `&&` / `||`", toks.lines[q])
+        ]
+        q = q + 1
+    ]
+    let g = SdGen(target.clone(), [], [], [], 0, prog.lines.clone(), prog.tags.clone(), 0, 1, "", 0, "", dict(), dict(), 0, false, false, dict(), dict(), dict(), "")
+    let has_main = false
+    let calls_main = false
+    let has_fun = false
+    let project_ui = sd_uses_ui(source.clone()) or app
+    let i = 0
+    while i < others.len() [
+        let other = parse_checked(others[i].clone())
+        if sd_uses_ui(others[i].clone()) [
+            project_ui = true
+        ]
+        g.scan(other.program.body.clone())
+        i = i + 1
+    ]
+    g.scan(prog.body.clone())
+    g.ui = project_ui
+    i = 0
+    while i < prog.body.len() [
+        match prog.body[i].clone() [
+            FunDecl(name, ps, ret, body, is_pub, tps, is_async) -> [
+                has_fun = true
+                if name == "main" [
+                    has_main = true
+                ]
+            ]
+            EnumDecl(name, vs, derives) -> [
+                if target == "csharp" [
+                    g.head.push("global using static " + name + ";")
+                ]
+            ]
+            ExprStmt(e) -> [
+                match e [
+                    Call(c, a) -> [
+                        if expr_as_ident_name(c) == "main" [
+                            calls_main = true
+                        ]
+                    ]
+                    _ -> [
+                    ]
+                ]
+            ]
+            _ -> [
+            ]
+        ]
+        i = i + 1
+    ]
+    if target == "csharp" and has_fun [
+        g.head.push("global using static Hks;")
+    ]
+    i = 0
+    while i < prog.body.len() [
+        g.stmt(prog.body[i].clone())
+        i = i + 1
+    ]
+    if g.error != "" [
+        end SdResult(false, "", g.error.clone(), g.error_line)
+    ]
+    if target == "swift" and has_main [
+        g.tail.push("protocol HksCopyable { func hksAny() -> Any }")
+        if project_ui [
+            g.head.push("import SwiftUI")
+            g.tail.push(sd_ui_runtime("swift"))
+        ] elif not calls_main [
+            g.tail.push("main()")
+        ]
+    ]
+    if target != "swift" and has_main and project_ui [
+        g.tail.push(sd_ui_runtime(target.clone()))
+    ]
+    if target == "swift" [
+        g.head.push("import Foundation")
+    ]
+    !! wszystkie importy w linii 1, zeby nie przesunac numerow linii
+    let header = ""
+    let h = 0
+    while h < g.head.len() [
+        let one: Str = g.head[h].clone()
+        if target == "swift" [
+            header = header + one + "; "
+        ] elif target == "kotlin" [
+            header = header + one + ";"
+        ] else [
+            header = header + one + " "
+        ]
+        h = h + 1
+    ]
+    while g.out.len() < 1 [
+        g.out.push("")
+    ]
+    g.out[0] = header + g.out[0].clone()
+    let code = str_join(g.out.clone(), "\n") + "\n"
+    if g.tail.len() > 0 [
+        code = code + str_join(g.tail.clone(), "\n") + "\n"
+    ]
+    end SdResult(true, code + sd_runtime(target), "", 0)
+]
