@@ -7,7 +7,7 @@ include <lsp_features>
 include <formatter>
 include <semcheck>
 include <project>
-include <android>
+include <android/backend>
 get <std:json> import <JsonValue::JsonEntry::json_parse::json_escape_string>
 get <std:string> import <str_starts_with::str_trim::str_join::str_to_int::str_split>
 
