@@ -1,0 +1,67 @@
+struct Box [
+    items: List<Int>
+]
+
+struct Dog [
+    name: Str
+]
+
+trait Speak [
+    fun sound(self) -> Str
+    fun twice(self) -> Str [
+        end self.sound() + self.sound()
+    ]
+]
+
+impl Speak for Dog [
+    fun sound(self) -> Str [
+        end "hau"
+    ]
+]
+
+fun half(n: Int) -> Result<Int, Str> [
+    if n % 2 != 0 [
+        end err("nieparzyste " + n.to_string())
+    ]
+    end ok(n / 2)
+]
+
+fun quarter(n: Int) -> Result<Int, Str> [
+    let h = half(n)?
+    end half(h)
+]
+
+fun show(r: Result<Int, Str>) [
+    match r [
+        Ok(v) -> [
+            log("ok", v)
+        ]
+        Err(e) -> [
+            log("blad", e)
+        ]
+    ]
+]
+
+fun first<T>(xs: List<T>) -> T [
+    end xs[0]
+]
+
+fun square(n: Int) -> Int [
+    end n * n
+]
+
+async fun main() [
+    let a = Box([1, 2])
+    let b = a.clone()
+    b.items.push(3)
+    log("clone", a.items.len(), b.items.len())
+    show(quarter(8))
+    show(quarter(6))
+    log(first([7, 8]), Dog("a").twice())
+    let t = spawn square(9)
+    let got = await t
+    log("spawn", got)
+    let c: Chan<Int> = chan()
+    c.send(5)
+    log("chan", c.recv())
+]
