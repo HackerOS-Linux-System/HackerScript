@@ -353,3 +353,7 @@ workspace, usuniecie `[build]`, `get <work:...>`).
 == Uwaga
 
 HackerScript osiagnal juz bootstraping.
+
+== Standardowa składnia dla Kotlina, C# i Swifta
+
+Zobacz link:docs/STANDARD.md[docs/STANDARD.md].
