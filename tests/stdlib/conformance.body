@@ -1,0 +1,44 @@
+fun main() [
+    log(path_join("a", "b"), path_join("a/", "/b"), path_basename("x/y.tar.gz"), path_dirname("x/y/z"), path_extension("x/y.tar.gz"))
+    log(math_round(-2.5) as Int, math_round(2.5) as Int, math_pow_int(2, 10), math_max_int(3, 9))
+    log(str_upper("abc"), str_lower("ABC"), str_join(str_split("a,b,c", ","), "-"), str_trim("  x  "), str_replace("aaa", "a", "b"))
+    log(str_contains("abc", "b"), str_starts_with("abc", "a"), str_ends_with("abc", "a"))
+    for i in range(0, 3) [
+        log(i)
+    ]
+    log(write_file_ok("hks_conf.tmp", "ala"), append_file("hks_conf.tmp", " ma"), read_file_or("hks_conf.tmp", "?"))
+    log(remove_file_ok("hks_conf.tmp"), read_file_or("hks_conf.tmp", "brak"))
+    log(env_var_or("HKS_BRAK", "domyslna"), env_var_present("HKS_BRAK"))
+    sleep_ms(5)
+    match str_to_int("42") [
+        Some(n) -> [
+            log(n + 1)
+        ]
+        None -> [
+            log("zle")
+        ]
+    ]
+    match json_parse("{\"a\":\"tekst\"}") [
+        Ok(j) -> [
+            match json_get(j, "a") [
+                Some(v) -> [
+                    match json_as_str(v) [
+                        Some(s) -> [
+                            log(s)
+                        ]
+                        None -> [
+                            log("nie napis")
+                        ]
+                    ]
+                ]
+                None -> [
+                    log("brak klucza")
+                ]
+            ]
+        ]
+        Err(e) -> [
+            log(e)
+        ]
+    ]
+    end
+]
