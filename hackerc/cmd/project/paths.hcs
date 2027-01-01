@@ -17,6 +17,19 @@ get <std:string> import <str_join::str_split::str_trim::str_starts_with::str_rep
 !!! `Eof`/blad tokenizacji) - wtedy plik jest w wersji domyslnej
 !!! projektu, jak dotychczas.
 fun peek_source_using_version(source: Str) -> Option<Str> [
+    !! `using` moze byc tylko pierwszym tokenem - gdy pierwsza linia kodu to co
+    !! innego, nie tokenizujemy calego pliku (bylo ~25% czasu budowania projektu)
+    let may_start_with_using = false
+    native {Rust} [
+        may_start_with_using = source
+            .lines()
+            .map(str::trim_start)
+            .find(|l| !l.is_empty() && !l.starts_with("!!"))
+            .map_or(false, |l| l.starts_with("using") || l.starts_with('!'));
+    ]
+    if not may_start_with_using [
+        end none()
+    ]
     let tokens = tokenize(source)
     if tokens.len() < 3 [
         end none()
