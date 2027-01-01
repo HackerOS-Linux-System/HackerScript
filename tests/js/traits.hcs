@@ -1,0 +1,36 @@
+use <lang:javascript>
+
+enum Shape [
+    Square(Int),
+    Empty
+]
+
+struct Dog [ name: Str ]
+
+trait Speak [
+    fun sound(self) -> Str
+]
+
+impl Speak for Dog [
+    fun sound(self) -> Str [
+        end self.name + " hauhau"
+    ]
+]
+
+fun area(s: Shape) -> Int [
+    match s [
+        Square(a) -> [
+            end a * a
+        ]
+        Empty -> [
+            end 0
+        ]
+    ]
+]
+
+fun main() [
+    let d = Dog("Reks")
+    log(d.sound())
+    log(area(Square(5)), area(Empty))
+    end
+]
