@@ -353,3 +353,8 @@ fun http_stream_close(handle: Int) -> Bool [
     ]
     end removed
 ]
+
+!! Alias zgodny z tabela API pozostalych backendow.
+fun http_get(url: Str) -> Result<Str, Str> [
+    end http_get_checked(url)
+]
