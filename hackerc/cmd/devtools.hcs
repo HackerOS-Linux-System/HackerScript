@@ -1,0 +1,172 @@
+get <crates:mimalloc::0.1>
+
+native {Rust} [
+    #[global_allocator]
+    static HKS_ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+]
+
+!!! Buduje i uruchamia plik; crate i binarka leza w ~/.cache/hackerc/run/<klucz>.
+!!! Gdy zrodla (.hcs w katalogu pliku) i sam kompilator sie nie zmienily,
+!!! binarka startuje od razu, bez transpilacji i cargo.
+fun dev_run(src: Str, prog_args: List<Str>) -> Int [
+    let code = 1
+    native {Rust} [
+        use std::hash::{Hash, Hasher};
+        use std::process::Command;
+        fn walk(d: &std::path::Path, depth: u32, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+                let p = e.path();
+                let n = e.file_name().to_string_lossy().into_owned();
+                if n.starts_with('.') || n == "build" || n == "target" || n == "node_modules" {
+                    continue;
+                }
+                if p.is_dir() && depth < 3 {
+                    walk(&p, depth + 1, out);
+                } else if n.ends_with(".hcs") || n == "Bit.hk" {
+                    out.push(p);
+                }
+            }
+        }
+        match std::fs::canonicalize(src.as_str()) {
+            Err(e) => eprintln!("hackerc run: {}: {}", src, e),
+            Ok(full) => {
+                let exe = std::env::current_exe().unwrap_or_default();
+                let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+                let mut key = std::collections::hash_map::DefaultHasher::new();
+                full.hash(&mut key);
+                let dir = std::path::Path::new(&home).join(".cache/hackerc/run").join(format!("{:016x}", key.finish()));
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                std::fs::metadata(&exe).and_then(|m| m.modified()).ok().hash(&mut h);
+                let mut files = Vec::new();
+                walk(full.parent().unwrap_or(std::path::Path::new(".")), 0, &mut files);
+                files.sort();
+                files.push(full.clone());
+                for f in &files {
+                    f.hash(&mut h);
+                    std::fs::read(f).unwrap_or_default().hash(&mut h);
+                }
+                let stamp = format!("{:016x}", h.finish());
+                let bin = dir.join("target/debug/hackerscript_app");
+                let fresh = std::fs::read_to_string(dir.join("stamp")).map(|s| s == stamp).unwrap_or(false) && bin.exists();
+                let mut ready = fresh;
+                if !fresh {
+                    let _ = std::fs::create_dir_all(&dir);
+                    let _ = std::fs::remove_file(dir.join("stamp"));
+                    let built = Command::new(&exe).arg("build").arg(&full).arg("-o").arg(dir.join("crate")).output();
+                    match built {
+                        Ok(o) if o.status.success() => {
+                            let cargo = Command::new("cargo")
+                                .args(["build", "--quiet", "--manifest-path"])
+                                .arg(dir.join("crate/Cargo.toml"))
+                                .arg("--target-dir")
+                                .arg(dir.join("target"))
+                                .output();
+                            match cargo {
+                                Ok(c) if c.status.success() => {
+                                    let _ = std::fs::write(dir.join("stamp"), &stamp);
+                                    ready = true;
+                                }
+                                Ok(c) => eprint!("{}", String::from_utf8_lossy(&c.stderr)),
+                                Err(e) => eprintln!("hackerc run: nie mozna uruchomic cargo: {}", e),
+                            }
+                        }
+                        Ok(o) => {
+                            print!("{}", String::from_utf8_lossy(&o.stdout));
+                            eprint!("{}", String::from_utf8_lossy(&o.stderr));
+                        }
+                        Err(e) => eprintln!("hackerc run: {}", e),
+                    }
+                }
+                if ready {
+                    match Command::new(&bin).args(prog_args.iter()).status() {
+                        Ok(s) => code = s.code().unwrap_or(1) as i64,
+                        Err(e) => eprintln!("hackerc run: {}", e),
+                    }
+                }
+            }
+        }
+    ]
+    end code
+]
+
+!!! Funkcje `@test` pliku uruchomione na Node (backend JavaScript).
+fun dev_test_js(src: Str, filter: Str) -> Int [
+    let code = 1
+    native {Rust} [
+        use std::process::Command;
+        let text = std::fs::read_to_string(src.as_str()).unwrap_or_default();
+        let mut names: Vec<String> = Vec::new();
+        let mut marked = false;
+        let mut body = String::from("use <lang:javascript>\n");
+        for line in text.lines() {
+            let t = line.trim();
+            if t.starts_with("get <std:test>") || t.starts_with("use <lang:") {
+                body.push('\n');
+                continue;
+            }
+            if t == "@test" {
+                marked = true;
+            } else if marked && t.starts_with("fun ") {
+                let n: String = t[4..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                if n.contains(filter.as_str()) {
+                    names.push(n);
+                }
+                marked = false;
+            }
+            body.push_str(line);
+            body.push('\n');
+        }
+        let tmp = std::env::temp_dir().join(format!("hks-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let hcs = tmp.join("t.hcs");
+        let js = tmp.join("t.js");
+        let _ = std::fs::write(&hcs, body);
+        let exe = std::env::current_exe().unwrap_or_default();
+        match Command::new(&exe).arg("js").arg(&hcs).arg("-o").arg(&js).output() {
+            Ok(o) if o.status.success() => {
+                let out = std::fs::read_to_string(&js).unwrap_or_default();
+                let cut = out.rfind("    Promise.resolve().then(() => main())").or_else(|| out.rfind("})();"));
+                let mut full = out[..cut.unwrap_or(out.len())].to_string();
+                full.push_str(r#"
+    const hks_fail = (m) => { throw new Error(m); };
+    const hks_show = (x) => JSON.stringify(x);
+    function fail(m) { hks_fail(m); }
+    function assert_true(c, m) { if (!c) hks_fail("assert_true: " + m); }
+    function assert_false(c, m) { if (c) hks_fail("assert_false: " + m); }
+    function assert_eq(a, b) { if (hks_show(a) !== hks_show(b)) hks_fail("assert_eq: lewa = " + hks_show(a) + ", prawa = " + hks_show(b)); }
+    function assert_ne(a, b) { if (hks_show(a) === hks_show(b)) hks_fail("assert_ne: obie = " + hks_show(a)); }
+    function assert_approx(a, b, e) { if (Math.abs(a - b) > e) hks_fail("assert_approx: " + a + " != " + b); }
+    function assert_contains(h, n) { if (!h.includes(n)) hks_fail("assert_contains: brak " + n); }
+    function assert_ok(r) { if (r.$ !== "Ok") hks_fail("assert_ok: " + hks_show(r)); }
+    function assert_err(r) { if (r.$ !== "Err") hks_fail("assert_err: " + hks_show(r)); }
+    function assert_some(o) { if (o.$ !== "Some") hks_fail("assert_some: None"); }
+    function assert_none(o) { if (o.$ !== "None") hks_fail("assert_none: " + hks_show(o)); }
+    (async () => {
+        let ok_count = 0, bad = 0;
+        for (const [name, f] of [__TESTS__]) {
+            try { await f(); ok_count++; console.log("PASS " + name); }
+            catch (e) { bad++; console.log("FAIL " + name + "\n     " + e.message); }
+        }
+        console.log("\ntesty: " + ok_count + " PASS, " + bad + " FAIL");
+        process.exitCode = bad ? 1 : 0;
+    })();
+})();
+"#);
+                let list: Vec<String> = names.iter().map(|n| format!("[\"{}\", {}]", n, n)).collect();
+                let full = full.replace("__TESTS__", &list.join(", "));
+                let _ = std::fs::write(&js, full);
+                match Command::new("node").arg(&js).status() {
+                    Ok(s) => code = s.code().unwrap_or(1) as i64,
+                    Err(e) => eprintln!("hackerc test: nie mozna uruchomic node: {}", e),
+                }
+            }
+            Ok(o) => {
+                print!("{}", String::from_utf8_lossy(&o.stdout));
+                eprint!("{}", String::from_utf8_lossy(&o.stderr));
+            }
+            Err(e) => eprintln!("hackerc test: {}", e),
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    ]
+    end code
+]
