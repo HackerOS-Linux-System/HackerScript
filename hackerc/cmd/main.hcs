@@ -28,6 +28,7 @@ include <dialect_errors>
 include <dialect_lsp>
 include <std_backend>
 include <std_lsp>
+include <devtools>
 include <windows/project>
 include <apple/import>
 include <apple/project>
@@ -119,6 +120,45 @@ fun print_diagnostics(source: Str, filename: Str, diags: List<Diagnostic>, only_
 
 !!! `hackerc check <plik>` - tylko diagnostyka (typecheck), bez
 !!! zapisu. Zwraca kod wyjscia (0 = sukces). Parytet z `cmd_check`.
+!!! `hackerc types <plik>`: typ kazdego wyrazenia i pokrycie tabeli.
+fun cmd_types(src_path: Str) -> Int [
+    match read_file(src_path.clone()) [
+        Ok(source) -> [
+            let parsed = parse_with_direct_checked(source.clone(), src_path.clone())
+            if parsed.errors.len() > 0 [
+                log(render_many(source, src_path.clone(), parsed.errors.clone()))
+                end 1
+            ]
+            let prog = parsed.program
+            let table = type_table(prog.clone(), collect_signatures(prog.clone()))
+            let all = 0
+            let known = 0
+            let i = 0
+            while i < prog.exprs.len() [
+                let e = prog.exprs[i].clone()
+                let k: Str = e.kind.clone()
+                if k != "def" and k != "type" and k != "field" and k != "method" and k != "variant" [
+                    all = all + 1
+                    let ty: Str = table[i].clone()
+                    let shown = "?"
+                    if ty != "" [
+                        known = known + 1
+                        shown = ty
+                    ]
+                    log((e.line as Str) + ":" + (e.col as Str) + " " + k + " " + e.name + " : " + shown)
+                ]
+                i = i + 1
+            ]
+            log("typy: " + (known as Str) + "/" + (all as Str))
+            end 0
+        ]
+        Err(err_msg) -> [
+            elog(c_red("hackerc:") + " " + err_msg)
+            end 1
+        ]
+    ]
+]
+
 fun cmd_check(src_path: Str) -> Int [
     if br_file_kind(src_path.clone()) != "" [
         end br_translate_all(src_path, "", false, "")
@@ -476,7 +516,7 @@ fun cmd_js(src_path: Str, out_path: Str, site: Bool) -> Int [
     if site_css.len() > 0 [
         elog(ui_warn_tag("hackerc:") + " bloki `style { ... }` dzialaja tylko w `use <mode:website>` - pominieto")
     ]
-    match transpile_js_native(Program(body, [], [], [], []), false, loader.native_blocks.clone(), loader.native_engines.clone()) [
+    match transpile_js_native(Program(body, [], [], [], [], []), false, loader.native_blocks.clone(), loader.native_engines.clone()) [
         Err(msgs) -> [
             elog(c_red("hackerc js:") + " " + src_path)
             elog(msgs)
@@ -642,7 +682,7 @@ fun site_build_one(src_path: Str, dir: Str, html_name: Str, js_name: Str, opts: 
         ]
         vi = vi + 1
     ]
-    match transpile_js_native(Program(body, [], [], [], []), true, loader.native_blocks.clone(), loader.native_engines.clone()) [
+    match transpile_js_native(Program(body, [], [], [], [], []), true, loader.native_blocks.clone(), loader.native_engines.clone()) [
         Err(msgs) -> [
             elog(c_red("hackerc js:") + " " + src_path)
             elog(msgs)
@@ -983,7 +1023,7 @@ fun cmd_build(src_path: Str, out_dir: Str, crate_name: Str, libs_root: Option<St
             ]
 
             print_progress_line("Kompilacja " + src_path, 4, BUILD_STEP_COUNT, "generowanie crate'a Rust", false)
-            let result = build_project(src_path, out_dir, libs_root, bootstrap_root, bit_root, crate_name, force_library, bin_name, VERSION.to_string(), version_binaries.clone())
+            let result = build_project(src_path, out_dir, libs_root, bootstrap_root, bit_root, crate_name, force_library, bin_name, VERSION.to_string(), version_binaries.clone(), some(ps.clone()))
 
             !!! NAPRAWA (ta runda) - ostrzezenia projektu (np. "nie
             !!! znaleziono czlonka workspace...", patrz Discovery.warnings
@@ -1423,6 +1463,9 @@ fun print_usage() [
     log("  {check,lint,build,test,rsmap,fmt,lsp,hlib,emit-module}")
     log("    test <plik.hcs> [-o katalog] [-- argumenty cargo] - buduje crate i uruchamia testy `@test`")
     usage_cmd("check", "typecheck bez generowania kodu")
+    usage_cmd("run", "hackerc run <plik.hcs> [-- argumenty] - zbuduj (z cache) i uruchom")
+    usage_cmd("test", "hackerc test <plik.hcs> [--filter nazwa] [--js] - funkcje @test")
+    usage_cmd("types", "typy wszystkich wyrazen pliku i pokrycie tabeli")
     usage_cmd("lint", "tylko warningi (podzbior 'check')")
     usage_cmd("build", "pelny crate Rust (Cargo.toml + src/) [--version-map w1=p1;w2=p2 - patrz docs/MULTI_VERSION.md]")
     usage_cmd("fmt", "formatuje kod .hcs")
@@ -1784,6 +1827,24 @@ fun main() [
     ]
 
     !!! `hackerc test plik.hcs [-o katalog] [-- argumenty cargo]` - build + `cargo test`
+    if first == "run" [
+        let _rest_run = argv.remove(0)
+        if argv.len() == 0 [
+            log("hackerc run: brak wymaganego argumentu 'source'")
+            exit(1)
+        ]
+        let run_src: Str = argv[0].clone()
+        let run_args: List<Str> = []
+        let ri = 1
+        while ri < argv.len() [
+            if not (ri == 1 and argv[ri] == "--") [
+                run_args.push(argv[ri].clone())
+            ]
+            ri = ri + 1
+        ]
+        exit(dev_run(run_src, run_args))
+    ]
+
     if first == "test" [
         let _rest_t = argv.remove(0)
         let own: List<Str> = []
@@ -1801,7 +1862,21 @@ fun main() [
             ]
             ti = ti + 1
         ]
-        let src_t = first_positional(own, ["-o", "--output"])
+        let src_t = first_positional(own, ["-o", "--output", "--filter"])
+        let test_filter = ""
+        match find_flag_value(own, "--filter", "--filter") [
+            Some(fv) -> [
+                test_filter = fv
+            ]
+            None -> [
+            ]
+        ]
+        if has_flag(own, "--js") and src_t != "" [
+            exit(dev_test_js(src_t, test_filter))
+        ]
+        if test_filter != "" [
+            cargo_args.push(test_filter)
+        ]
         if src_t == "" [
             log("hackerc test: brak wymaganego argumentu 'source'")
             exit(1)
@@ -1869,7 +1944,7 @@ fun main() [
         ]
     ]
 
-    if first == "check" or first == "lint" or first == "build" or first == "fmt" [
+    if first == "check" or first == "lint" or first == "build" or first == "fmt" or first == "types" [
         let _rest = argv.remove(0)
         let value_flags: List<Str> = ["-o", "--output", "--crate-name", "--libs-root", "--bootstrap-root", "--bin-name", "--base", "--assets"]
         let src = first_positional(argv, value_flags)
@@ -1878,6 +1953,9 @@ fun main() [
             exit(1)
         ]
 
+        if first == "types" [
+            exit(cmd_types(src))
+        ]
         if first == "check" [
             exit(cmd_check(src))
         ]
