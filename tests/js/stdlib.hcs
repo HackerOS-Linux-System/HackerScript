@@ -1,0 +1,23 @@
+use <lang:javascript>
+
+fun main() [
+    log(path_join("a", "b"), path_join("a/", "/b"), path_basename("x/y.tar.gz"), path_dirname("x/y/z"), path_extension("x/y.tar.gz"))
+    log(math_round(-2.5) as Int, math_round(2.5) as Int, math_pow_int(2, 10))
+    log(str_upper("abc"), str_lower("ABC"), str_join(str_split("a,b,c", ","), "-"), str_trim("  x  "))
+    for i in range(0, 3) [
+        log(i)
+    ]
+    log(write_file_ok("hks_std.tmp", "ala"), append_file("hks_std.tmp", " ma"), read_file_or("hks_std.tmp", "?"))
+    log(path_exists("hks_std.tmp"), remove_file_ok("hks_std.tmp"), path_exists("hks_std.tmp"))
+    log(env_var_or("HKS_BRAK", "domyslna"), env_var_present("HKS_BRAK"))
+    sleep_ms(5)
+    match str_to_int("42") [
+        Some(n) -> [
+            log(n + 1)
+        ]
+        None -> [
+            log("zle")
+        ]
+    ]
+    end
+]
