@@ -17,6 +17,60 @@ include <typecheck>
 !!! `lenient` = projekt ma zrodla nazw niewidoczne dla analizy (native, direct,
 !!! hlib bez listy `import`, FFI) - wtedy E0020/E0021 sa tylko ostrzezeniami.
 
+!!! Indeks pierwszego uzycia `word` w instrukcji zaczynajacej sie w (line, col):
+!!! szuka od tego miejsca, najwyzej 20 linii dalej. -1 = brak (np. nazwa typu).
+fun sem_expr_at(exprs: List<ExprPos>, word: Str, line: Int, col: Int) -> Int [
+    let i = 0
+    let n = exprs.len()
+    while i < n [
+        if exprs[i].name == word and (exprs[i].kind == "ident" or exprs[i].kind == "attr") [
+            let l: Int = exprs[i].line
+            if (l > line and l <= line + 20) or (l == line and exprs[i].col >= col) [
+                end i
+            ]
+        ]
+        i = i + 1
+    ]
+    end -1
+]
+
+!!! Najblizsza nazwa (odleglosc edycji z zamiana sasiadow), albo "".
+fun sem_closest(word: Str, names: List<Str>) -> Str [
+    let best = ""
+    native {Rust} [
+        let a: Vec<char> = word.chars().collect();
+        let limit = if a.len() <= 2 { 0 } else if a.len() <= 4 { 1 } else { 2 };
+        let mut score = limit + 1;
+        for n in names.iter() {
+            let b: Vec<char> = n.chars().collect();
+            if *n == *word || a.len().abs_diff(b.len()) > limit {
+                continue;
+            }
+            let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+            for (i, row) in d.iter_mut().enumerate() {
+                row[0] = i;
+            }
+            for j in 0..=b.len() {
+                d[0][j] = j;
+            }
+            for i in 1..=a.len() {
+                for j in 1..=b.len() {
+                    let cost = if a[i - 1] == b[j - 1] { 0 } else { 1 };
+                    d[i][j] = (d[i - 1][j] + 1).min(d[i][j - 1] + 1).min(d[i - 1][j - 1] + cost);
+                    if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                        d[i][j] = d[i][j].min(d[i - 2][j - 2] + 1);
+                    }
+                }
+            }
+            if d[a.len()][b.len()] < score {
+                score = d[a.len()][b.len()];
+                best = n.clone();
+            }
+        }
+    ]
+    end best
+]
+
 struct SemChecker [
     sigs: Signatures,
     globals: Dict<Str, Bool>,
@@ -27,6 +81,7 @@ struct SemChecker [
     pos_lines: List<Int>,
     pos_cols: List<Int>,
     pos_tags: List<Str>,
+    exprs: List<ExprPos>,
     idx: Int,
     cur_line: Int,
     cur_col: Int,
@@ -177,11 +232,50 @@ fun sem_has_break(stmts: List<Stmt>) -> Bool [
 
 impl SemChecker [
     fun report(self, severity: Str, code: Str, message: Str, word: Str) [
+        let line = self.cur_line
         let col = 0
-        if self.cur_line > 0 and self.cur_line <= self.lines.len() and word != "" [
-            col = find_word_col(self.lines[self.cur_line - 1].clone(), word.clone(), 0) + 1
+        !! Najpierw dokladna pozycja wyrazenia z AST (takze w instrukcjach
+        !! wieloliniowych i gdy to samo slowo stoi wczesniej w napisie).
+        let at = sem_expr_at(self.exprs, word.clone(), self.cur_line, self.cur_col)
+        if at >= 0 [
+            line = self.exprs[at].line
+            col = self.exprs[at].col
+        ] elif line > 0 and line <= self.lines.len() and word != "" [
+            col = find_word_col(self.lines[line - 1].clone(), word.clone(), 0) + 1
         ]
-        self.diags.push(Diagnostic(severity, code, message, self.cur_line, col, max_int(1, word.len()), ""))
+        let text = message.clone()
+        if code == "E0020" or code == "E0021" or code == "E0022" [
+            let names: List<Str> = []
+            let scope = 0
+            if at >= 0 [
+                scope = self.exprs[at].scope
+            ]
+            let i = 0
+            while i < self.exprs.len() [
+                let en = self.exprs[i].clone()
+                if code == "E0022" [
+                    if en.kind == "field" or en.kind == "method" [
+                        names.push(en.name.clone())
+                    ]
+                ] elif en.kind == "def" or (code == "E0020" and en.kind == "decl" and en.scope == scope) [
+                    names.push(en.name.clone())
+                ]
+                i = i + 1
+            ]
+            if code == "E0021" [
+                let f = 0
+                while f < self.sigs.function_names.len() [
+                    names.push(self.sigs.function_names[f].clone())
+                    f = f + 1
+                ]
+                names.push("log")
+            ]
+            let near = sem_closest(word.clone(), names)
+            if near != "" [
+                text = text + " - czy chodzilo o '" + near + "'?"
+            ]
+        ]
+        self.diags.push(Diagnostic(severity, code, text, line, col, max_int(1, word.len()), ""))
     ]
 
     fun name_severity(self) -> Str [
@@ -299,13 +393,15 @@ impl SemChecker [
             MatchStmt(subject, arms) -> [
                 self.visit_expr(subject.clone())
                 self.check_exhaustive(arms.clone())
+                let subject_type = infer_expr_type_sv(subject.clone(), self.sigs, self.vars)
                 let m = 0
                 while m < arms.len() [
                     let arm = arms[m].clone()
                     let saved = self.vars.clone()
+                    let bind_types = match_bind_types(subject_type.clone(), arm.variant.clone(), arm.binds.len(), self.sigs)
                     let b = 0
                     while b < arm.binds.len() [
-                        self.vars.insert(arm.binds[b].clone(), none())
+                        self.vars.insert(arm.binds[b].clone(), bind_types[b].clone())
                         b = b + 1
                     ]
                     self.visit_block(arm.body.clone())
@@ -702,7 +798,7 @@ fun semantic_check(program: Program, others: List<Program>, source: Str, opaque:
         p = p + 1
     ]
 
-    let sigs = collect_signatures(Program(all_body.clone(), [], [], [], []))
+    let sigs = collect_signatures(Program(all_body.clone(), [], [], [], [], []))
 
     let a = 0
     while a < all_body.len() [
@@ -741,7 +837,7 @@ fun semantic_check(program: Program, others: List<Program>, source: Str, opaque:
         t = t + 1
     ]
 
-    let checker = SemChecker(sigs, globals, dup_structs, methods, dict(), split_lines(source), program.lines.clone(), program.cols.clone(), program.tags.clone(), 0, 0, 0, none(), lenient, [])
+    let checker = SemChecker(sigs, globals, dup_structs, methods, dict(), split_lines(source), program.lines.clone(), program.cols.clone(), program.tags.clone(), program.exprs.clone(), 0, 0, 0, none(), lenient, [])
     let i = 0
     while i < program.body.len() [
         checker.visit_stmt(program.body[i].clone())
