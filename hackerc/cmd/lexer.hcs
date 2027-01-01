@@ -75,35 +75,23 @@ fun unreserve_ident(s: Str, is_ident: Bool) -> Str [
 ]
 
 fun is_rust_reserved(w: Str) -> Bool [
-    let kws = ["loop", "ref", "move", "mut", "static", "unsafe", "where",
-               "yield", "dyn", "abstract", "become", "box", "do", "final",
-               "macro", "override", "priv", "try", "typeof", "unsized",
-               "virtual", "crate", "super", "extern", "trait", "type"]
-    let i = 0
-    while i < kws.len() [
-        if kws[i] == w [
-            end true
-        ]
-        i = i + 1
+    !! `matches!` zamiast budowania listy napisow przy kazdym identyfikatorze
+    !! (to bylo ~20% czasu transpilacji)
+    let found = false
+    native {Rust} [
+        found = matches!(w.as_str(), "loop" | "ref" | "move" | "mut" | "static" | "unsafe" | "where" | "yield" | "dyn" | "abstract" | "become" | "box" | "do" | "final" | "macro" | "override" | "priv" | "try" | "typeof" | "unsized" | "virtual" | "crate" | "super" | "extern" | "trait" | "type");
     ]
-    end false
+    end found
 ]
 
 fun is_keyword(w: Str) -> Bool [
-    let kws = ["fun", "let", "const", "if", "else", "elif", "while", "for", "in",
-               "return", "end", "get", "import", "using", "direct", "manual",
-               "true", "false", "null", "struct", "enum", "match", "break",
-               "continue", "gc", "pub", "self", "and", "or", "not", "as",
-               "impl", "include", "native", "region", "use",
-               "async", "await", "spawn", "fn", "defer", "trait"]
-    let i = 0
-    while i < kws.len() [
-        if kws[i] == w [
-            end true
-        ]
-        i = i + 1
+    !! `matches!` zamiast budowania listy napisow przy kazdym identyfikatorze
+    !! (to bylo ~20% czasu transpilacji)
+    let found = false
+    native {Rust} [
+        found = matches!(w.as_str(), "fun" | "let" | "const" | "if" | "else" | "elif" | "while" | "for" | "in" | "return" | "end" | "get" | "import" | "using" | "direct" | "manual" | "true" | "false" | "null" | "struct" | "enum" | "match" | "break" | "continue" | "gc" | "pub" | "self" | "and" | "or" | "not" | "as" | "impl" | "include" | "native" | "region" | "use" | "async" | "await" | "spawn" | "fn" | "defer" | "trait");
     ]
-    end false
+    end found
 ]
 
 fun is_multi_op(s: Str) -> Bool [
