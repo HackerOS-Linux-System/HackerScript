@@ -39,3 +39,23 @@ fun write_file_ok(path: Str, tresc: Str) -> Bool [
         ]
     ]
 ]
+
+!! Dopisuje na koniec pliku (tworzy go, gdy nie istnieje).
+fun append_file(path: Str, tresc: Str) -> Bool [
+    let done = false
+    native {Rust} [
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path.as_str()) {
+            done = f.write_all(tresc.as_bytes()).is_ok();
+        }
+    ]
+    end done
+]
+
+fun remove_file_ok(path: Str) -> Bool [
+    let done = false
+    native {Rust} [
+        done = std::fs::remove_file(path.as_str()).is_ok();
+    ]
+    end done
+]
