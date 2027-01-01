@@ -270,7 +270,105 @@ impl CodeGen [
     !!! kazdej nazwy bindowanej w galezi (zeby bind nie "wyciekl" poza
     !!! `match` i zeby TYMCZASOWO nie zaslanial ISTNIEJACEJ zmiennej o
     !!! tej samej nazwie dla PODA nastepnych galezi/kodu po `match`).
+    !!! Czy w wygenerowanych liniach od `from` kazde uzycie `var` to odczyt pola
+    !!! `Int`/`Float`/`Bool` struktury. Cokolwiek innego = zostaje `.cloned()`.
+    fun loop_var_only_reads_copy_fields(self, var: Str, iterable: Expr, from: Int) -> Bool [
+        let fields = ""
+        !! pola `Str`/`List`/`Dict`: dozwolone tylko jako `var.pole.len()`
+        let sized = ""
+        match self.infer_type(iterable) [
+            Some(lt) -> [
+                match lt.generic.clone() [
+                    Some(el) -> [
+                        let elem = type_ref_id(el)
+                        match self.sigs.structs.fetch(elem.name.clone()) [
+                            Some(decl) -> [
+                                match decl [
+                                    StructDecl(_n, fs, _tp) -> [
+                                        let i = 0
+                                        while i < fs.len() [
+                                            let fld = fs[i].clone()
+                                            match fld.type_ref.clone() [
+                                                Some(ftr) -> [
+                                                    let tn: Str = ftr.name.clone()
+                                                    if tn == "Int" or tn == "Float" or tn == "Bool" [
+                                                        fields = fields + " " + fld.name.clone()
+                                                    ] elif tn == "Str" or tn == "List" or tn == "Dict" [
+                                                        sized = sized + " " + fld.name.clone()
+                                                    ]
+                                                ]
+                                                None -> [
+                                                ]
+                                            ]
+                                            i = i + 1
+                                        ]
+                                    ]
+                                    _ -> [
+                                    ]
+                                ]
+                            ]
+                            None -> [
+                            ]
+                        ]
+                    ]
+                    None -> [
+                    ]
+                ]
+            ]
+            None -> [
+            ]
+        ]
+        if fields == "" and sized == "" [
+            end false
+        ]
+        let code = ""
+        let k = from
+        while k < self.output.len() [
+            code = code + self.output[k].clone() + "\n"
+            k = k + 1
+        ]
+        let fine = true
+        let names = fields + " "
+        let sizes = sized + " "
+        native {Rust} [
+            let cs: Vec<char> = code.chars().collect();
+            let word = |c: char| c.is_alphanumeric() || c == '_';
+            let v: Vec<char> = var.chars().collect();
+            let mut i = 0;
+            while fine && i + v.len() <= cs.len() {
+                let hit = cs[i..i + v.len()] == v[..]
+                    && (i == 0 || (!word(cs[i - 1]) && cs[i - 1] != '.'))
+                    && (i + v.len() == cs.len() || !word(cs[i + v.len()]));
+                if !hit {
+                    i += 1;
+                    continue;
+                }
+                let mut j = i + v.len();
+                if j >= cs.len() || cs[j] != '.' {
+                    fine = false;
+                    break;
+                }
+                j += 1;
+                let start = j;
+                while j < cs.len() && word(cs[j]) {
+                    j += 1;
+                }
+                let field: String = cs[start..j].iter().collect();
+                let rest: String = cs[j..].iter().take(8).collect();
+                let len_only = sizes.contains(&format!(" {} ", field)) && rest.starts_with(".len()");
+                let rest = rest.trim_start();
+                let assigned = (rest.starts_with('=') && !rest.starts_with("==")) || rest.starts_with("+=") || rest.starts_with("-=") || rest.starts_with("*=") || rest.starts_with("/=");
+                if (!names.contains(&format!(" {} ", field)) || assigned) && !len_only {
+                    fine = false;
+                }
+                i = j;
+            }
+        ]
+        end fine
+    ]
+
     fun gen_match(self, subject: Expr, arms: List<MatchArm>) [
+        let subject_type = self.infer_type(subject.clone())
         self.emit("match " + self.gen_expr(subject) + " {")
         self.indent = self.indent + 1
         let i = 0
@@ -285,6 +383,7 @@ impl CodeGen [
             let prev_values: List<Option<TypeRef>> = []
             let j = 0
             let bn = arm.binds.len()
+            let bind_types = match_bind_types(subject_type.clone(), arm.variant.clone(), bn, self.sigs)
             while j < bn [
                 let b = arm.binds[j].clone()
                 let was_present = self.env_vars.contains(b.clone())
@@ -297,7 +396,18 @@ impl CodeGen [
                         prev_values.push(none())
                     ]
                 ]
-                self.declare_env(b, none())
+                self.declare_env(b.clone(), bind_types[j].clone())
+                !! `match` po referencji wiaze `&T`; typy kopiowalne bierzemy przez wartosc
+                match bind_types[j].clone() [
+                    Some(bt) -> [
+                        let bn_type: Str = bt.name.clone()
+                        if b != "_" and (bn_type == "Int" or bn_type == "Float" or bn_type == "Bool") [
+                            self.emit("let mut " + b + " = " + b + ".clone();")
+                        ]
+                    ]
+                    None -> [
+                    ]
+                ]
                 j = j + 1
             ]
 
@@ -934,10 +1044,26 @@ impl CodeGen [
                         ]
                     ]
                 ]
-                self.emit("for " + rust_var + " in " + iter_text + " {")
+                let header_at = self.output.len()
+                !! element z `.cloned()` jest wlasnoscia petli - wolno go zmieniac
+                let binding = rust_var.clone()
+                if fvars.len() == 1 and iter_text.len() > 9 [
+                    if iter_text.slice(iter_text.len() - 9, iter_text.len()) == ".cloned()" [
+                        binding = "mut " + binding
+                    ]
+                ]
+                self.emit("for " + binding + " in " + iter_text + " {")
                 self.indent = self.indent + 1
                 self.gen_stmts(body)
                 self.indent = self.indent - 1
+                !! Petla tylko CZYTA kopiowalne pola elementu -> iterujemy po
+                !! referencjach, bez klonowania kazdej struktury.
+                if fvars.len() == 1 and iter_text.len() > 9 [
+                    let n = iter_text.len()
+                    if iter_text.slice(n - 9, n) == ".cloned()" and self.loop_var_only_reads_copy_fields(rust_var.clone(), iterable.clone(), header_at + 1) [
+                        self.output[header_at] = self.indent_str() + "for " + rust_var + " in " + iter_text.slice(0, n - 9) + " {"
+                    ]
+                ]
                 self.emit("}")
             ]
             ReturnStmt(value) -> [
