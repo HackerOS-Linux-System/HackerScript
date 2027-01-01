@@ -167,6 +167,9 @@ fun cargo_toml_text(crate_name: Str, needs_pyo3: Bool, needs_native_js: Bool, ne
     !! `opt-level = 3`. `panic` zostaje domyslne (unwind) - `catch_unwind`/
     !! hot-reload/pyo3 tego wymagaja. Cross-kompilacja: patrz bit.
     build_deps_section = build_deps_section + "\n[profile.release]\nopt-level = 3\nlto = \"fat\"\ncodegen-units = 1\nstrip = true\n"
+    !! `cargo build --profile fast`: bez LTO i przyrostowo - przebudowa po zmianie
+    !! trwa wielokrotnie krocej niz `--release`, kosztem czesci optymalizacji
+    build_deps_section = build_deps_section + "\n[profile.fast]\ninherits = \"release\"\nlto = false\ncodegen-units = 16\nincremental = true\n"
     !! NOWOSC 0.4 - `[lib]` (cdylib+rlib, `src/lib.rs`) zamiast `[[bin]]`
     !! (`src/main.rs`) gdy ten crate ma co najmniej jedna funkcje
     !! `@wasm_export` - patrz `CARGO_TOML_WASM_MID` powyzej i
@@ -276,20 +279,12 @@ fun insert_raw_header(text: Str, header: Str) -> Str [
         ]
         j = j + 1
     ]
+    !! jedno sklejenie zamiast `joined = joined + ...` w petli (kwadratowe)
     let joined = ""
-    let k = 0
-    while k < ln [
-        if k == insert_at [
-            joined = joined + header + "\n"
-        ]
-        joined = joined + lines[k]
-        if k < ln - 1 [
-            joined = joined + "\n"
-        ]
-        k = k + 1
-    ]
-    if insert_at >= ln [
-        joined = joined + "\n" + header + "\n"
+    native {Rust} [
+        let mut all = lines.clone();
+        all.insert((insert_at.max(0) as usize).min(all.len()), header.to_string());
+        joined = all.join("\n");
     ]
     end joined
 ]
