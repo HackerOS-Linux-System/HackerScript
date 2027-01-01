@@ -1,0 +1,28 @@
+3:11 decl p : P
+4:9 ident p : P
+4:11 attr age : Int
+4:15 binop + : Int
+4:17 num 1 : Int
+8:9 decl ps : List<P>
+8:24 ident P : ?
+8:25 call  : P
+8:26 str  : Str
+8:31 num 1 : Int
+9:9 decl p : P
+9:14 ident ps : List<P>
+10:9 ident log : ?
+10:12 call  : ?
+10:13 ident older : ?
+10:18 call  : Int
+10:19 ident p : P
+10:23 ident p : P
+10:25 attr name : Str
+10:30 attr len : ?
+10:33 call  : ?
+10:37 ident ps : List<P>
+10:39 index  : P
+10:40 num 0 : Int
+10:43 attr age : Int
+10:47 binop > : Bool
+10:49 num 0 : Int
+typy: 21/27
