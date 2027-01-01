@@ -1,0 +1,22 @@
+use <lang:javascript>
+fun f(n: Int) -> Result<Int, Str> [
+    if n > 0 [
+        end Ok(n)
+    ]
+    end Err("zle")
+]
+fun main() [
+    match f(1) [
+        Ok(v) -> [ log(v) ]
+        Err(e) -> [ log(e) ]
+    ]
+    match json_parse("{\"a\": [1, \"x\"]}") [
+        Ok(j) -> [ log(json_stringify(j)) ]
+        Err(e) -> [ log(e) ]
+    ]
+    match http_get("http://127.0.0.1:1/") [
+        Ok(b) -> [ log(b) ]
+        Err(e) -> [ log("blad sieci") ]
+    ]
+    end
+]
