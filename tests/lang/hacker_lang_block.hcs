@@ -1,0 +1,14 @@
+fun main() [
+    native {Hacker Lang} [
+\\ komentarz z nawiasem ]
+~> tekst [ i ]
+> echo "]["
+> echo '['
+\\
+blok ] ] [
+\\
+> echo ok
+    ]
+    log("po bloku")
+    end
+]
