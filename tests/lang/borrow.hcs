@@ -1,0 +1,39 @@
+struct Item [
+    name: Str,
+    value: Int,
+    tags: List<Str>
+]
+
+fun size(s: Str) -> Int [
+    end s.len()
+]
+
+fun both(a: Str, b: List<Str>) -> Int [
+    end a.len() + b.len()
+]
+
+fun main() [
+    let items: List<Item> = [Item("raz", 1, ["a"]), Item("dwa", 2, ["b", "c"])]
+    let sum = 0
+    for it in items [
+        sum = sum + it.value + it.tags.len()
+    ]
+    log(sum)
+    !! zapis do pola i uzycie calego elementu: petla musi zostac na kopiach
+    for copy in items [
+        copy.value = copy.value + 100
+        log(copy.value)
+    ]
+    for whole in items [
+        log(size(whole.name), whole.value)
+    ]
+    log(items[0].value, size(items[1].name), both(items[0].name, items[1].tags))
+    if items[0].name == "raz" and "dwa" != items[0].name [
+        log("porownania ok")
+    ]
+    let word = "abc"
+    if word.char_at(1) == "b" and word < "b" [
+        log(word)
+    ]
+    end
+]
