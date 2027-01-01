@@ -1,0 +1,34 @@
+use <lang:kotlin>
+
+struct Point [
+    x: Int,
+    y: Int
+]
+
+fun dist2(p: Point) -> Int [
+    end p.x * p.x + p.y * p.y
+]
+
+fun main() [
+    let p = Point(3, 4)
+    log("dist2", dist2(p))
+    let xs: List<Int> = []
+    let i = 0
+    while i < 5 [
+        xs.push(i * i)
+        i = i + 1
+    ]
+    let sum = 0
+    for v in xs [
+        sum = sum + v
+    ]
+    log("sum", sum, "len", xs.len())
+    if sum > 20 and not (sum == 31) [
+        log("wiekszy")
+    ] elif sum == 30 [
+        log("rowne 30")
+    ] else [
+        log("mniejszy")
+    ]
+    end
+]
