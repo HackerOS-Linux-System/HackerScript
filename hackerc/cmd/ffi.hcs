@@ -269,7 +269,7 @@ fun ffi_build_hlib(src: Str, out_hlib: Str, lib_name: Str, lib_version: Str, sig
     let tmp = ffi_temp_dir(lib)
     elog(ffi_plain("hackerc hlib build --ffi:") + " crate fasady w " + tmp)
 
-    let built = build_project(src.clone(), tmp.clone(), none(), none(), none(), crate_name.clone(), true, none(), own_version, dict())
+    let built = build_project(src.clone(), tmp.clone(), none(), none(), none(), crate_name.clone(), true, none(), own_version, dict(), none())
     let wi = 0
     while wi < built.warnings.len() [
         elog(ffi_plain("hackerc hlib build --ffi: uwaga:") + " " + built.warnings[wi])
