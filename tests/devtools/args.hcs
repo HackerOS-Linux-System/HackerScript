@@ -1,0 +1,6 @@
+fun main() [
+    for a in args() [
+        log("arg", a)
+    ]
+    end
+]
