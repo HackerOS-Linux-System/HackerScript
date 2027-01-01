@@ -133,3 +133,14 @@ fun math_round(x: Float) -> Float [
     ]
     end math_ceil(x - 0.5)
 ]
+
+!! Liczby od `a` (wlacznie) do `b` (wylacznie).
+fun range(a: Int, b: Int) -> List<Int> [
+    let out: List<Int> = []
+    let i = a
+    while i < b [
+        out.push(i)
+        i = i + 1
+    ]
+    end out
+]
