@@ -60,3 +60,10 @@ fun os_shared_lib_ext() -> Str [
     ]
     end "so"
 ]
+
+!! Usypia biezacy watek na `ms` milisekund.
+fun sleep_ms(ms: Int) [
+    native {Rust} [
+        std::thread::sleep(std::time::Duration::from_millis(ms.max(0) as u64));
+    ]
+]
