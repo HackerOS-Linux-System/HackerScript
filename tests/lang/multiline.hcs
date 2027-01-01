@@ -1,0 +1,21 @@
+fun add(a: Int, b: Int, c: Int) -> Int [
+    end a + b + c
+]
+
+fun main() [
+    let total = add(
+        1,
+        2,  !! komentarz w srodku wywolania
+        3,
+    )
+    log("suma",
+        total)
+    let xs: List<Int> = [
+        4,
+        5
+    ]
+    log(add(xs.len(),
+            add(1, 1, 1), 0
+    ))
+    end
+]
