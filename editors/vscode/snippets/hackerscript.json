@@ -1,0 +1,56 @@
+{
+  "main": {
+    "prefix": "main",
+    "body": [
+      "fun main() [",
+      "\t$0",
+      "\tend",
+      "]"
+    ]
+  },
+  "fun": {
+    "prefix": "fun",
+    "body": [
+      "fun ${1:nazwa}(${2}) -> ${3:Int} [",
+      "\tend $0",
+      "]"
+    ]
+  },
+  "for": {
+    "prefix": "for",
+    "body": [
+      "for ${1:x} in ${2:xs} [",
+      "\t$0",
+      "]"
+    ]
+  },
+  "match": {
+    "prefix": "match",
+    "body": [
+      "match ${1:wartosc} [",
+      "\t${2:Some(x)} -> [",
+      "\t\t$0",
+      "\t]",
+      "\t_ -> [",
+      "\t]",
+      "]"
+    ]
+  },
+  "struct": {
+    "prefix": "struct",
+    "body": [
+      "struct ${1:Nazwa} [",
+      "\t${2:pole}: ${3:Int}",
+      "]"
+    ]
+  },
+  "test": {
+    "prefix": "test",
+    "body": [
+      "@test",
+      "fun ${1:nazwa}() [",
+      "\tassert_eq($0)",
+      "]"
+    ]
+  }
+}
