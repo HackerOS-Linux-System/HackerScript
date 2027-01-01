@@ -143,6 +143,42 @@ fun resolve_include_path(raw_path: Str, base_dir: Str) -> Option<Str> [
     if file_readable(dir_candidate.clone()) [
         end some(dir_candidate)
     ]
+    end resolve_include_in_subdirs(raw_path, base_dir)
+]
+
+!!! Uklad z podkatalogami: `include <codegen_stmt>` -> `codegen/stmt.hcs`,
+!!! `include <kotlin_backend>` -> `backend/kotlin.hcs`, a z pliku w podkatalogu
+!!! `include <lexer>` -> `../lexer.hcs`. Szuka od `base_dir` najwyzej 3 poziomy w gore.
+fun resolve_include_in_subdirs(raw_path: Str, base_dir: Str) -> Option<Str> [
+    let dir = base_dir.clone()
+    let level = 0
+    while level < 3 [
+        let direct_file = path_join_safe(dir.clone(), raw_path.clone() + ".hcs")
+        if file_readable(direct_file.clone()) [
+            end some(direct_file)
+        ]
+        let i = 1
+        while i < raw_path.len() - 1 [
+            if raw_path.char_at(i) == "_" [
+                let head = raw_path.slice(0, i)
+                let tail = raw_path.slice(i + 1, raw_path.len())
+                let nested = path_join_safe(dir.clone(), head.clone() + "/" + tail.clone() + ".hcs")
+                if file_readable(nested.clone()) [
+                    end some(nested)
+                ]
+                let reversed = path_join_safe(dir.clone(), tail + "/" + head + ".hcs")
+                if file_readable(reversed.clone()) [
+                    end some(reversed)
+                ]
+            ]
+            i = i + 1
+        ]
+        if dir == "" or dir == "/" [
+            break
+        ]
+        dir = path_parent(dir.clone())
+        level = level + 1
+    ]
     end none()
 ]
 
@@ -323,7 +359,7 @@ impl Discovery [
                                 Err(_e3) -> [
                                 ]
                             ]
-                            let empty_prog = Program([], [], [], [], [])
+                            let empty_prog = Program([], [], [], [], [], [])
                             self.files.push(DiscoveredFile(path, flat_name, source_tag, empty_prog, [], [], [], [], [], [], [], [], some(rust_text), work_member))
                             end true
                         ]
@@ -420,7 +456,7 @@ impl Discovery [
             i = i + 1
         ]
         if changed [
-            self.files[idx].program = Program(new_body, prog.lines.clone(), prog.cols.clone(), prog.tags.clone(), prog.top_lines.clone())
+            self.files[idx].program = Program(new_body, prog.lines.clone(), prog.cols.clone(), prog.tags.clone(), prog.top_lines.clone(), prog.exprs.clone())
         ]
     ]
 
@@ -703,6 +739,18 @@ struct ProjectSignatures [
 !!! `version_binaries` (domyslnie `"0.4"`/`dict()` u obu wywolujacych w
 !!! main.hcs - PEŁNA zgodnosc wsteczna gdy nikt nie uzywa `using
 !!! <inna-wersja>`) przekazywane DALEJ do `Discovery`, patrz tam.
+fun match_or_collect(precomputed: Option<ProjectSignatures>, entry: Str, lr: Option<Str>, br: Option<Str>, vr: Option<Str>, own_version: Str, version_binaries: Dict<Str, Str>) -> ExtraSignatures [
+    match precomputed [
+        Some(done) -> [
+            end done.sigs.clone()
+        ]
+        None -> [
+        ]
+    ]
+    let ps = collect_project_signatures(entry, lr, br, vr, own_version, version_binaries)
+    end ps.sigs.clone()
+]
+
 fun collect_project_signatures(entry: Str, libs_root: Option<Str>, bootstrap_root: Option<Str>, bit_root: Option<Str>, own_version: Str, version_binaries: Dict<Str, Str>) -> ProjectSignatures [
     let lr = libs_root
     match lr.clone() [
@@ -974,7 +1022,291 @@ fun program_has_main(p: Program) -> Bool [
     end false
 ]
 
-fun build_project(entry: Str, out_dir: Str, libs_root: Option<Str>, bootstrap_root: Option<Str>, bit_root: Option<Str>, crate_name: Str, force_library: Bool, bin_name: Option<Str>, own_version: Str, version_binaries: Dict<Str, Str>) -> ProjectResult [
+!!! ---- Fazy zapisu wydzielone z `build_project` ----------------------------
+
+!!! Pliki zrodlowe blokow `native {C++/java/kotlin}`.
+fun write_native_block_sources(out_dir: Str, native_cpp_names: List<Str>, native_cpp_sources: Dict<Str, Str>, native_java_names: List<Str>, native_java_sources: Dict<Str, Str>, native_kotlin_names: List<Str>, native_kotlin_sources: Dict<Str, Str>, warnings: List<Str>) [
+    let nci = 0
+    let ncn = native_cpp_names.len()
+    if ncn > 0 [
+        let native_dir = out_dir + "/native"
+        match create_dir(native_dir.clone()) [
+            Ok(_v) -> [
+            ]
+            Err(e) -> [
+                warnings.push(native_dir + ": " + e)
+            ]
+        ]
+    ]
+    while nci < ncn [
+        let fnname = native_cpp_names[nci].clone()
+        match native_cpp_sources.fetch(fnname.clone()) [
+            Some(src) -> [
+                let cpp_path = out_dir + "/native/" + fnname + ".cpp"
+                !! NAPRAWIONE (wykryte przez showcase.hcs) - jesli
+                !! `src` zawiera dyrektywy preprocesora (`#include`,
+                !! `#define`...), nie moga one ladowac sie WEWNATRZ
+                !! ciala funkcji (`extern "C" void fn() { #include
+                !! <cstdio> ... }` psuje widocznosc deklaracji jak
+                !! `printf` dla reszty bloku) - trzeba je wypchnac PRZED
+                !! `extern "C" void ...`, na poziom pliku.
+                let src_lines = str_split(src.clone(), "\n")
+                let preproc_lines: List<Str> = []
+                let body_lines: List<Str> = []
+                let sli = 0
+                let sln = src_lines.len()
+                while sli < sln [
+                    let line = src_lines[sli].clone()
+                    if str_starts_with(str_trim(line.clone()), "#") [
+                        preproc_lines.push(line)
+                    ] else [
+                        body_lines.push(line)
+                    ]
+                    sli = sli + 1
+                ]
+                let cpp_text = str_join(preproc_lines, "\n") + "\nextern \"C\" void " + fnname + "() {\n" + str_join(body_lines, "\n") + "\n}\n"
+                match write_file_if_changed(cpp_path.clone(), cpp_text) [
+                    Ok(_v) -> [
+                    ]
+                    Err(e) -> [
+                        warnings.push(cpp_path + ": " + e)
+                    ]
+                ]
+            ]
+            None -> [
+            ]
+        ]
+        nci = nci + 1
+    ]
+
+    !! ROZBUDOWA (ta runda, patrz docs/JAVA.md) - materializuje kazdy
+    !! `native {java}(...)` (`CodeGen::native_java_sources`) jako
+    !! `out_dir/java/<ClassName>.java` - `bit build` kompiluje ten
+    !! plik przez `javac` na podstawie linii "java_class" w
+    !! `.hks-extern-links.txt` nizej. W odroznieniu od C++, zrodlo Javy
+    !! (`java_src`, zbudowane juz w calosci przez
+    !! `codegen.hcs::gen_native`) NIE wymaga tu zadnej dodatkowej
+    !! obrobki (bez rozdzielania dyrektyw preprocesora itp.) - Java nie
+    !! ma preprocesora.
+    let nji = 0
+    let njn = native_java_names.len()
+    if njn > 0 [
+        let java_dir = out_dir + "/java"
+        match create_dir(java_dir.clone()) [
+            Ok(_v) -> [
+            ]
+            Err(e) -> [
+                warnings.push(java_dir + ": " + e)
+            ]
+        ]
+    ]
+    while nji < njn [
+        let cname = native_java_names[nji].clone()
+        match native_java_sources.fetch(cname.clone()) [
+            Some(jsrc) -> [
+                let java_path = out_dir + "/java/" + cname + ".java"
+                match write_file_if_changed(java_path.clone(), jsrc) [
+                    Ok(_v) -> [
+                    ]
+                    Err(e) -> [
+                        warnings.push(java_path + ": " + e)
+                    ]
+                ]
+            ]
+            None -> [
+            ]
+        ]
+        nji = nji + 1
+    ]
+
+    !! DODANE (ta runda, patrz docs/KOTLIN.md) - parytet z blokiem
+    !! `native_java_*` powyzej: materializuje kazdy `native
+    !! {kotlin}(...)` jako `out_dir/kotlin/<Nazwa>.kt` - `bit build`
+    !! kompiluje go `kotlinc`iem na podstawie linii "kotlin_class" w
+    !! `.hks-extern-links.txt`.
+    let nki = 0
+    let nkn = native_kotlin_names.len()
+    if nkn > 0 [
+        let kotlin_dir = out_dir + "/kotlin"
+        match create_dir(kotlin_dir.clone()) [
+            Ok(_v) -> [
+            ]
+            Err(e) -> [
+                warnings.push(kotlin_dir + ": " + e)
+            ]
+        ]
+    ]
+    while nki < nkn [
+        let ktname = native_kotlin_names[nki].clone()
+        match native_kotlin_sources.fetch(ktname.clone()) [
+            Some(ktsrc) -> [
+                let kt_path = out_dir + "/kotlin/" + ktname + ".kt"
+                match write_file_if_changed(kt_path.clone(), ktsrc) [
+                    Ok(_v) -> [
+                    ]
+                    Err(e) -> [
+                        warnings.push(kt_path + ": " + e)
+                    ]
+                ]
+            ]
+            None -> [
+            ]
+        ]
+        nki = nki + 1
+    ]
+]
+
+!!! `go/hks_go.go` + `go.mod`; dopisuje linie linkowania do `extern_link_specs`.
+fun write_go_block_sources(out_dir: Str, native_go_names: List<Str>, native_go_sources: Dict<Str, Str>, go_import_paths: List<Str>, go_import_versions: List<Str>, extern_link_specs: List<Str>, warnings: List<Str>) [
+    let go_dir = out_dir + "/go"
+    match create_dir(go_dir.clone()) [
+        Ok(_v) -> [
+        ]
+        Err(e) -> [
+            warnings.push(go_dir + ": " + e)
+        ]
+    ]
+    let go_src = "package main\n\nimport \"C\"\n"
+    let gimi = 0
+    while gimi < go_import_paths.len() [
+        go_src = go_src + "import \"" + go_import_paths[gimi].clone() + "\"\n"
+        gimi = gimi + 1
+    ]
+    go_src = go_src + "\n"
+    let gbi = 0
+    while gbi < native_go_names.len() [
+        let gfn = native_go_names[gbi].clone()
+        match native_go_sources.fetch(gfn.clone()) [
+            Some(gbody) -> [
+                go_src = go_src + "//export " + gfn + "\nfunc " + gfn + "() {\n" + gbody + "\n}\n\n"
+            ]
+            None -> [
+            ]
+        ]
+        gbi = gbi + 1
+    ]
+    go_src = go_src + "func main() {}\n"
+    match write_file_if_changed(go_dir + "/hks_go.go", go_src) [
+        Ok(_v) -> [
+        ]
+        Err(e) -> [
+            warnings.push(go_dir + "/hks_go.go: " + e)
+        ]
+    ]
+    match write_file_if_changed(go_dir + "/go.mod", "module hksgo\n\ngo 1.21\n") [
+        Ok(_v) -> [
+        ]
+        Err(e) -> [
+            warnings.push(go_dir + "/go.mod: " + e)
+        ]
+    ]
+    extern_link_specs.push("go_archive\thksgo\t")
+    let gdi = 0
+    while gdi < go_import_paths.len() [
+        let gp = go_import_paths[gdi].clone()
+        let gfirst = str_split(gp, "/")[0].clone()
+        if str_contains(gfirst, ".") [
+            extern_link_specs.push("go_dep\t" + gp + "\t" + go_import_versions[gdi].clone())
+        ]
+        gdi = gdi + 1
+    ]
+]
+
+!!! `.hks-extern-links.txt` i `.hks-use.txt`; wynik = sciezka pierwszego, jesli powstal.
+fun write_build_sidecars(out_dir: Str, extern_link_specs: List<Str>, use_lines: List<Str>, os_values: List<Str>, arc_values: List<Str>, warnings: List<Str>) -> Option<Str> [
+    !!! ZMIANA 0.3 - sidecar `.hks-extern-links.txt` (jedna linia
+    !!! "kind\tname\ttryb" na `get <extern:...> use <...>`/
+    !!! `get <c:...>`/`get <cpp:...>` znaleziony w calym module) -
+    !!! jedyny kanal miedzy `hackerc` (ten plik) a `bit build`
+    !!! (osobna binarka - patrz `TranspileResult::extern_link_specs`
+    !!! wyzej). Pomijany calkowicie (brak pliku), jesli zaden taki
+    !!! `get <...>` nie wystapil - `bit build` traktuje brak pliku
+    !!! jako "nic do polaczenia", parytet z reszta best-effort/
+    !!! brak-pliku-znaczy-brak-pracy tego bootstrapu.
+    let extern_links_path: Option<Str> = none()
+    if extern_link_specs.len() > 0 [
+        let links_path = out_dir + "/.hks-extern-links.txt"
+        match write_file_if_changed(links_path.clone(), str_join(extern_link_specs.clone(), "\n") + "\n") [
+            Ok(_v) -> [
+                extern_links_path = some(links_path)
+            ]
+            Err(e) -> [
+                warnings.push(links_path + ": " + e)
+            ]
+        ]
+    ]
+
+    !!! ROZBUDOWA - sidecar `.hks-use.txt` (linie "klucz\twartosc") z dyrektyw
+    !!! `use <lang:..>`/`use <crosscompile>`/`use <arc:..>` - czytany przez
+    !!! `bit build` (patrz bit). Brak pliku = brak dyrektyw.
+    !! 0.6 - dokladnie JEDEN `use <os:..>` => wskazowka `target\t<triple>` dla `bit build`
+    !! (architektura z `use <arc:..>`, a gdy jej brak - domyslna dla danego systemu).
+    if os_values.len() == 1 [
+        let arch_hint = ""
+        if arc_values.len() > 0 [
+            arch_hint = arc_values[0].clone()
+        ]
+        let triple = os_target_triple(os_values[0].clone(), arch_hint)
+        if triple != "" [
+            use_lines.push("target\t" + triple)
+        ]
+    ]
+    if use_lines.len() > 0 [
+        let use_path = out_dir + "/.hks-use.txt"
+        match write_file_if_changed(use_path.clone(), str_join(use_lines.clone(), "\n") + "\n") [
+            Ok(_v) -> [
+            ]
+            Err(e) -> [
+                warnings.push(use_path + ": " + e)
+            ]
+        ]
+    ]
+    end extern_links_path
+]
+
+!!! Crate `hotlib/` dla funkcji `@hot_reload`.
+fun write_hotlib_crate(out_dir: Str, hot_reload_order: List<Str>, hot_reload_bodies: Dict<Str, Str>, warnings: List<Str>) [
+    let hotlib_dir = out_dir + "/hotlib"
+    let hotlib_src_dir = hotlib_dir + "/src"
+    match create_dir(hotlib_src_dir.clone()) [
+        Ok(_v) -> [
+        ]
+        Err(e) -> [
+            warnings.push(hotlib_src_dir + ": " + e)
+        ]
+    ]
+    let hotlib_cargo_text = "[package]\nname = \"hotlib\"\nversion = \"0.0.1\"\nedition = \"2021\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n"
+    match write_file_if_changed(hotlib_dir + "/Cargo.toml", hotlib_cargo_text) [
+        Ok(_v) -> [
+        ]
+        Err(e) -> [
+            warnings.push(hotlib_dir + "/Cargo.toml: " + e)
+        ]
+    ]
+    let hotlib_lib_rs = "// Plik wygenerowany automatycznie przez hackerc - funkcje @hot_reload.\n// NIE EDYTUJ RECZNIE.\n#![allow(non_snake_case, unused_mut, dead_code)]\n\n"
+    let hoi = 0
+    let hon = hot_reload_order.len()
+    while hoi < hon [
+        let hname = hot_reload_order[hoi].clone()
+        match hot_reload_bodies.fetch(hname.clone()) [
+            Some(hbody) -> [
+                hotlib_lib_rs = hotlib_lib_rs + hbody + "\n"
+            ]
+            None -> [
+            ]
+        ]
+        hoi = hoi + 1
+    ]
+    match write_file_if_changed(hotlib_src_dir + "/lib.rs", hotlib_lib_rs) [
+        Ok(_v) -> [
+        ]
+        Err(e) -> [
+            warnings.push(hotlib_src_dir + "/lib.rs: " + e)
+        ]
+    ]
+]
+
+fun build_project(entry: Str, out_dir: Str, libs_root: Option<Str>, bootstrap_root: Option<Str>, bit_root: Option<Str>, crate_name: Str, force_library: Bool, bin_name: Option<Str>, own_version: Str, version_binaries: Dict<Str, Str>, precomputed: Option<ProjectSignatures>) -> ProjectResult [
     let src_dir = out_dir + "/src"
     let main_rs_path = src_dir + "/main.rs"
     let warnings: List<Str> = []
@@ -1053,8 +1385,9 @@ fun build_project(entry: Str, out_dir: Str, libs_root: Option<Str>, bootstrap_ro
         ]
     ]
 
-    let ps = collect_project_signatures(entry, lr, br, vr, own_version, version_binaries)
-    let extra = ps.sigs
+    !! `hackerc build` ma juz sygnatury projektu (do sprawdzania typow) - nie
+    !! parsujemy calego projektu drugi raz
+    let extra = match_or_collect(precomputed, entry, lr, br, vr, own_version, version_binaries)
 
     let needs_pyo3 = false
     let needs_native_js = false
@@ -1571,282 +1904,13 @@ fun build_project(entry: Str, out_dir: Str, libs_root: Option<Str>, bootstrap_ro
     !! `gen_native()` w `main.rs`/module) - `bit build` kompiluje ten
     !! plik przez `cc::Build` na podstawie linii "native_cpp" w
     !! `.hks-extern-links.txt` nizej.
-    let nci = 0
-    let ncn = native_cpp_names.len()
-    if ncn > 0 [
-        let native_dir = out_dir + "/native"
-        match create_dir(native_dir.clone()) [
-            Ok(_v) -> [
-            ]
-            Err(e) -> [
-                warnings.push(native_dir + ": " + e)
-            ]
-        ]
-    ]
-    while nci < ncn [
-        let fnname = native_cpp_names[nci].clone()
-        match native_cpp_sources.fetch(fnname.clone()) [
-            Some(src) -> [
-                let cpp_path = out_dir + "/native/" + fnname + ".cpp"
-                !! NAPRAWIONE (wykryte przez showcase.hcs) - jesli
-                !! `src` zawiera dyrektywy preprocesora (`#include`,
-                !! `#define`...), nie moga one ladowac sie WEWNATRZ
-                !! ciala funkcji (`extern "C" void fn() { #include
-                !! <cstdio> ... }` psuje widocznosc deklaracji jak
-                !! `printf` dla reszty bloku) - trzeba je wypchnac PRZED
-                !! `extern "C" void ...`, na poziom pliku.
-                let src_lines = str_split(src.clone(), "\n")
-                let preproc_lines: List<Str> = []
-                let body_lines: List<Str> = []
-                let sli = 0
-                let sln = src_lines.len()
-                while sli < sln [
-                    let line = src_lines[sli].clone()
-                    if str_starts_with(str_trim(line.clone()), "#") [
-                        preproc_lines.push(line)
-                    ] else [
-                        body_lines.push(line)
-                    ]
-                    sli = sli + 1
-                ]
-                let cpp_text = str_join(preproc_lines, "\n") + "\nextern \"C\" void " + fnname + "() {\n" + str_join(body_lines, "\n") + "\n}\n"
-                match write_file_if_changed(cpp_path.clone(), cpp_text) [
-                    Ok(_v) -> [
-                    ]
-                    Err(e) -> [
-                        warnings.push(cpp_path + ": " + e)
-                    ]
-                ]
-            ]
-            None -> [
-            ]
-        ]
-        nci = nci + 1
-    ]
-
-    !! ROZBUDOWA (ta runda, patrz docs/JAVA.md) - materializuje kazdy
-    !! `native {java}(...)` (`CodeGen::native_java_sources`) jako
-    !! `out_dir/java/<ClassName>.java` - `bit build` kompiluje ten
-    !! plik przez `javac` na podstawie linii "java_class" w
-    !! `.hks-extern-links.txt` nizej. W odroznieniu od C++, zrodlo Javy
-    !! (`java_src`, zbudowane juz w calosci przez
-    !! `codegen.hcs::gen_native`) NIE wymaga tu zadnej dodatkowej
-    !! obrobki (bez rozdzielania dyrektyw preprocesora itp.) - Java nie
-    !! ma preprocesora.
-    let nji = 0
-    let njn = native_java_names.len()
-    if njn > 0 [
-        let java_dir = out_dir + "/java"
-        match create_dir(java_dir.clone()) [
-            Ok(_v) -> [
-            ]
-            Err(e) -> [
-                warnings.push(java_dir + ": " + e)
-            ]
-        ]
-    ]
-    while nji < njn [
-        let cname = native_java_names[nji].clone()
-        match native_java_sources.fetch(cname.clone()) [
-            Some(jsrc) -> [
-                let java_path = out_dir + "/java/" + cname + ".java"
-                match write_file_if_changed(java_path.clone(), jsrc) [
-                    Ok(_v) -> [
-                    ]
-                    Err(e) -> [
-                        warnings.push(java_path + ": " + e)
-                    ]
-                ]
-            ]
-            None -> [
-            ]
-        ]
-        nji = nji + 1
-    ]
-
-    !! DODANE (ta runda, patrz docs/KOTLIN.md) - parytet z blokiem
-    !! `native_java_*` powyzej: materializuje kazdy `native
-    !! {kotlin}(...)` jako `out_dir/kotlin/<Nazwa>.kt` - `bit build`
-    !! kompiluje go `kotlinc`iem na podstawie linii "kotlin_class" w
-    !! `.hks-extern-links.txt`.
-    let nki = 0
-    let nkn = native_kotlin_names.len()
-    if nkn > 0 [
-        let kotlin_dir = out_dir + "/kotlin"
-        match create_dir(kotlin_dir.clone()) [
-            Ok(_v) -> [
-            ]
-            Err(e) -> [
-                warnings.push(kotlin_dir + ": " + e)
-            ]
-        ]
-    ]
-    while nki < nkn [
-        let ktname = native_kotlin_names[nki].clone()
-        match native_kotlin_sources.fetch(ktname.clone()) [
-            Some(ktsrc) -> [
-                let kt_path = out_dir + "/kotlin/" + ktname + ".kt"
-                match write_file_if_changed(kt_path.clone(), ktsrc) [
-                    Ok(_v) -> [
-                    ]
-                    Err(e) -> [
-                        warnings.push(kt_path + ": " + e)
-                    ]
-                ]
-            ]
-            None -> [
-            ]
-        ]
-        nki = nki + 1
-    ]
-
-    !! DODANE (patrz docs/GO.md) - `native {go}`: JEDEN plik
-    !! `out_dir/go/hks_go.go` (+ `go.mod`) ze WSZYSTKIMI blokami
-    !! projektu jako funkcjami `//export hks_native_go_N`. `bit
-    !! build` kompiluje go `go build -buildmode=c-archive` (patrz linie
-    !! "go_archive"/"go_dep" w `.hks-extern-links.txt`).
+    write_native_block_sources(out_dir.clone(), native_cpp_names.clone(), native_cpp_sources.clone(), native_java_names.clone(), native_java_sources.clone(), native_kotlin_names.clone(), native_kotlin_sources.clone(), warnings)
     if needs_native_go [
-        let go_dir = out_dir + "/go"
-        match create_dir(go_dir.clone()) [
-            Ok(_v) -> [
-            ]
-            Err(e) -> [
-                warnings.push(go_dir + ": " + e)
-            ]
-        ]
-        let go_src = "package main\n\nimport \"C\"\n"
-        let gimi = 0
-        while gimi < go_import_paths.len() [
-            go_src = go_src + "import \"" + go_import_paths[gimi].clone() + "\"\n"
-            gimi = gimi + 1
-        ]
-        go_src = go_src + "\n"
-        let gbi = 0
-        while gbi < native_go_names.len() [
-            let gfn = native_go_names[gbi].clone()
-            match native_go_sources.fetch(gfn.clone()) [
-                Some(gbody) -> [
-                    go_src = go_src + "//export " + gfn + "\nfunc " + gfn + "() {\n" + gbody + "\n}\n\n"
-                ]
-                None -> [
-                ]
-            ]
-            gbi = gbi + 1
-        ]
-        go_src = go_src + "func main() {}\n"
-        match write_file_if_changed(go_dir + "/hks_go.go", go_src) [
-            Ok(_v) -> [
-            ]
-            Err(e) -> [
-                warnings.push(go_dir + "/hks_go.go: " + e)
-            ]
-        ]
-        match write_file_if_changed(go_dir + "/go.mod", "module hksgo\n\ngo 1.21\n") [
-            Ok(_v) -> [
-            ]
-            Err(e) -> [
-                warnings.push(go_dir + "/go.mod: " + e)
-            ]
-        ]
-        extern_link_specs.push("go_archive\thksgo\t")
-        let gdi = 0
-        while gdi < go_import_paths.len() [
-            let gp = go_import_paths[gdi].clone()
-            let gfirst = str_split(gp, "/")[0].clone()
-            if str_contains(gfirst, ".") [
-                extern_link_specs.push("go_dep\t" + gp + "\t" + go_import_versions[gdi].clone())
-            ]
-            gdi = gdi + 1
-        ]
+        write_go_block_sources(out_dir.clone(), native_go_names.clone(), native_go_sources.clone(), go_import_paths.clone(), go_import_versions.clone(), extern_link_specs, warnings)
     ]
-
-    !!! ZMIANA 0.3 - sidecar `.hks-extern-links.txt` (jedna linia
-    !!! "kind\tname\ttryb" na `get <extern:...> use <...>`/
-    !!! `get <c:...>`/`get <cpp:...>` znaleziony w calym module) -
-    !!! jedyny kanal miedzy `hackerc` (ten plik) a `bit build`
-    !!! (osobna binarka - patrz `TranspileResult::extern_link_specs`
-    !!! wyzej). Pomijany calkowicie (brak pliku), jesli zaden taki
-    !!! `get <...>` nie wystapil - `bit build` traktuje brak pliku
-    !!! jako "nic do polaczenia", parytet z reszta best-effort/
-    !!! brak-pliku-znaczy-brak-pracy tego bootstrapu.
-    let extern_links_path: Option<Str> = none()
-    if extern_link_specs.len() > 0 [
-        let links_path = out_dir + "/.hks-extern-links.txt"
-        match write_file_if_changed(links_path.clone(), str_join(extern_link_specs.clone(), "\n") + "\n") [
-            Ok(_v) -> [
-                extern_links_path = some(links_path)
-            ]
-            Err(e) -> [
-                warnings.push(links_path + ": " + e)
-            ]
-        ]
-    ]
-
-    !!! ROZBUDOWA - sidecar `.hks-use.txt` (linie "klucz\twartosc") z dyrektyw
-    !!! `use <lang:..>`/`use <crosscompile>`/`use <arc:..>` - czytany przez
-    !!! `bit build` (patrz bit). Brak pliku = brak dyrektyw.
-    !! 0.6 - dokladnie JEDEN `use <os:..>` => wskazowka `target\t<triple>` dla `bit build`
-    !! (architektura z `use <arc:..>`, a gdy jej brak - domyslna dla danego systemu).
-    if os_values.len() == 1 [
-        let arch_hint = ""
-        if arc_values.len() > 0 [
-            arch_hint = arc_values[0].clone()
-        ]
-        let triple = os_target_triple(os_values[0].clone(), arch_hint)
-        if triple != "" [
-            use_lines.push("target\t" + triple)
-        ]
-    ]
-    if use_lines.len() > 0 [
-        let use_path = out_dir + "/.hks-use.txt"
-        match write_file_if_changed(use_path.clone(), str_join(use_lines.clone(), "\n") + "\n") [
-            Ok(_v) -> [
-            ]
-            Err(e) -> [
-                warnings.push(use_path + ": " + e)
-            ]
-        ]
-    ]
-
+    let extern_links_path = write_build_sidecars(out_dir.clone(), extern_link_specs.clone(), use_lines, os_values.clone(), arc_values.clone(), warnings)
     if needs_hot_reload [
-        let hotlib_dir = out_dir + "/hotlib"
-        let hotlib_src_dir = hotlib_dir + "/src"
-        match create_dir(hotlib_src_dir.clone()) [
-            Ok(_v) -> [
-            ]
-            Err(e) -> [
-                warnings.push(hotlib_src_dir + ": " + e)
-            ]
-        ]
-        let hotlib_cargo_text = "[package]\nname = \"hotlib\"\nversion = \"0.0.1\"\nedition = \"2021\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n"
-        match write_file_if_changed(hotlib_dir + "/Cargo.toml", hotlib_cargo_text) [
-            Ok(_v) -> [
-            ]
-            Err(e) -> [
-                warnings.push(hotlib_dir + "/Cargo.toml: " + e)
-            ]
-        ]
-        let hotlib_lib_rs = "// Plik wygenerowany automatycznie przez hackerc - funkcje @hot_reload.\n// NIE EDYTUJ RECZNIE.\n#![allow(non_snake_case, unused_mut, dead_code)]\n\n"
-        let hoi = 0
-        let hon = hot_reload_order.len()
-        while hoi < hon [
-            let hname = hot_reload_order[hoi].clone()
-            match hot_reload_bodies.fetch(hname.clone()) [
-                Some(hbody) -> [
-                    hotlib_lib_rs = hotlib_lib_rs + hbody + "\n"
-                ]
-                None -> [
-                ]
-            ]
-            hoi = hoi + 1
-        ]
-        match write_file_if_changed(hotlib_src_dir + "/lib.rs", hotlib_lib_rs) [
-            Ok(_v) -> [
-            ]
-            Err(e) -> [
-                warnings.push(hotlib_src_dir + "/lib.rs: " + e)
-            ]
-        ]
+        write_hotlib_crate(out_dir.clone(), hot_reload_order.clone(), hot_reload_bodies.clone(), warnings)
     ]
 
     let final_result = ProjectResult(out_dir, main_rs_path, module_files, cargo_toml_path, needs_pyo3, needs_native_js, needs_sandbox, needs_hot_reload, crates_names, crates_versions, warnings, needs_native_cpp, extern_links_path, needs_wasm_bindgen)
