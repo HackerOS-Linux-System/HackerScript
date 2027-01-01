@@ -6,44 +6,23 @@ include <codegen_types>
 include <codegen_analysis>
 
 fun list_contains_str(xs: List<Str>, s: Str) -> Bool [
-    let i = 0
-    let n = xs.len()
-    while i < n [
-        if xs[i] == s [
-            end true
-        ]
-        i = i + 1
+    let found = false
+    native {Rust} [
+        found = xs.iter().any(|x| x.as_str() == s.as_str());
     ]
-    end false
+    end found
 ]
 
 !!! Reczne wyszukiwanie podciagu (bez wbudowanej metody "contains" na
 !!! Str w tym bootstrapie) - potrzebne przez `python_raw_string`.
 fun str_contains_substring(haystack: Str, needle: Str) -> Bool [
-    let hn = haystack.len()
-    let nn = needle.len()
-    if nn == 0 [
-        end true
+    !! wbudowane wyszukiwanie - reczna petla po `char_at` byla kwadratowa i zabierala
+    !! ponad polowe czasu transpilacji duzych projektow
+    let found = false
+    native {Rust} [
+        found = haystack.contains(needle.as_str());
     ]
-    if nn > hn [
-        end false
-    ]
-    let i = 0
-    while i <= hn - nn [
-        let j = 0
-        let matched = true
-        while j < nn and matched [
-            if haystack.char_at(i + j) != needle.char_at(j) [
-                matched = false
-            ]
-            j = j + 1
-        ]
-        if matched [
-            end true
-        ]
-        i = i + 1
-    ]
-    end false
+    end found
 ]
 
 !!! Rust raw string literal `r#"..."#`, ktory bezpiecznie pomiesci
@@ -271,6 +250,47 @@ struct MethodCallShape [
 !!! `char_cache_params`: nazwy parametrow Str biezacej funkcji
 !!! zmaterializowane jako `Vec<char>` w prologu (patrz `gen_fun`/
 !!! `char_indexed_str_params`) - Dict jako surogat Set (`.contains`).
+fun callee_is_copy_name(callee: Expr, only_clone: Bool) -> Bool [
+    match callee [
+        Attr(_t, name) -> [
+            end name == "clone" or (not only_clone and name == "to_string")
+        ]
+        _ -> [
+            end false
+        ]
+    ]
+]
+
+fun type_is_str(t: Option<TypeRef>) -> Bool [
+    match t [
+        Some(tt) -> [
+            let n: Str = tt.name.clone()
+            end n == "Str"
+        ]
+        None -> [
+            end false
+        ]
+    ]
+]
+
+!!! Usuwa koncowe `.clone()` z wygenerowanego wyrazenia Rusta.
+fun strip_trailing_clone(code: Str) -> Str [
+    let n = code.len()
+    if n > 8 and code.slice(n - 8, n) == ".clone()" [
+        end code.slice(0, n - 8)
+    ]
+    end code
+]
+
+!!! Literal napisowy bez `.to_string()`.
+fun strip_trailing_to_string(code: Str) -> Str [
+    let out: Str = code.clone()
+    while out.len() > 12 and out.slice(out.len() - 12, out.len()) == ".to_string()" [
+        out = out.slice(0, out.len() - 12)
+    ]
+    end out
+]
+
 struct CodeGen [
     sigs: Signatures,
     env_vars: Dict<Str, Option<TypeRef>>,
@@ -775,6 +795,87 @@ impl CodeGen [
     !!! Wywolanie wolnej funkcji `f(args)` - jak wyzej, ale klucz mutacji
     !!! to `"NazwaFunkcji::param"` (`self.mut_params`, nie
     !!! `method_mut_params`).
+    fun can_borrow_without_clone(self, fn_name: Str, params: List<Param>, args: List<Expr>, at: Int) -> Bool [
+        if not self.expr_is_field_or_index(args[at].clone()) [
+            end false
+        ]
+        let p = 0
+        while p < params.len() [
+            if self.mut_params.contains(fn_name.clone() + "::" + params[p].name.clone()) [
+                end false
+            ]
+            p = p + 1
+        ]
+        let a = 0
+        while a < args.len() [
+            if a != at and not self.expr_is_inert(args[a].clone()) [
+                end false
+            ]
+            a = a + 1
+        ]
+        end true
+    ]
+
+    !!! `x.clone()` / `x.to_string()` bez argumentow - czyta, niczego nie zmienia.
+    fun expr_is_copy_call(self, e: Expr, only_clone: Bool) -> Bool [
+        match e.clone() [
+            Call(callee, args) -> [
+                if args.len() != 0 [
+                    end false
+                ]
+                end callee_is_copy_name(callee, only_clone)
+            ]
+            _ -> [
+                end false
+            ]
+        ]
+    ]
+
+    fun expr_is_field_or_index(self, e: Expr) -> Bool [
+        !! takze jawne `.clone()` napisane w zrodle: pozyczka go nie potrzebuje
+        if self.expr_is_copy_call(e.clone(), true) [
+            end true
+        ]
+        match e.clone() [
+            Attr(_t, name) -> [
+                end name != "generic" and name != "generic2"
+            ]
+            Index(_t2, _i) -> [
+                end true
+            ]
+            _ -> [
+                end false
+            ]
+        ]
+    ]
+
+    !!! Wyrazenie, ktorego obliczenie na pewno niczego nie modyfikuje.
+    fun expr_is_inert(self, e: Expr) -> Bool [
+        if self.expr_is_copy_call(e.clone(), false) [
+            end true
+        ]
+        match e.clone() [
+            IdentExpr(_n) -> [
+                end true
+            ]
+            NumberLit(_v) -> [
+                end true
+            ]
+            StringLit(_s, _d) -> [
+                end true
+            ]
+            BoolLit(_b) -> [
+                end true
+            ]
+            Attr(_t, _a) -> [
+                end true
+            ]
+            _ -> [
+                end false
+            ]
+        ]
+    ]
+
     fun gen_call_args_for_fun(self, fn_name: Str, f: Stmt, args: List<Expr>) -> Str [
         let params = fun_decl_params(f)
         let out = ""
@@ -806,6 +907,12 @@ impl CodeGen [
                             if self.mut_params.contains(mut_key) [
                                 rendered = "&mut " + rendered
                             ] else [
+                                !! `&x.pole.clone()` -> `&x.pole`: pozyczka nie potrzebuje kopii.
+                                !! Tylko gdy zaden parametr nie jest `&mut`, a pozostale
+                                !! argumenty niczego nie moga zmienic (borrow checker).
+                                if self.can_borrow_without_clone(fn_name.clone(), params.clone(), full_args.clone(), i) [
+                                    rendered = strip_trailing_clone(rendered)
+                                ]
                                 rendered = "&" + rendered
                             ]
                         ] else [
@@ -903,6 +1010,14 @@ impl CodeGen [
         if op == "==" or op == "!=" or op == "<" or op == ">" or op == "<=" or op == ">=" [
             let lt2 = self.infer_type(left.clone())
             let rt2 = self.infer_type(right.clone())
+            !! napis o znanym typie kontra literal: porownanie `&str` bez alokacji
+            !! (bylo: `x.clone().to_string() == "a".to_string().to_string()`)
+            if self.expr_is_string_lit(right.clone()) and type_is_str(lt2.clone()) [
+                end "(" + strip_trailing_clone(self.gen_expr(left.clone())) + ".as_str() " + rust_op + " " + strip_trailing_to_string(self.gen_expr(right.clone())) + ")"
+            ]
+            if self.expr_is_string_lit(left.clone()) and type_is_str(rt2.clone()) [
+                end "(" + strip_trailing_to_string(self.gen_expr(left.clone())) + " " + rust_op + " " + strip_trailing_clone(self.gen_expr(right.clone())) + ".as_str())"
+            ]
             if self.type_or_lit_is_str(lt2, left.clone()) or self.type_or_lit_is_str(rt2, right.clone()) [
                 end "(" + self.gen_expr(left) + ".to_string() " + rust_op + " " + self.gen_expr(right) + ".to_string())"
             ]
@@ -1875,7 +1990,7 @@ fun main() [
     let b_fields: List<Param> = [Param("a", some(TypeRef("Option", some(TypeRef("A", none(), none())), none())), none())]
     let b_decl = StructDecl("B", b_fields, [])
 
-    let prog = Program([node_decl, a_decl, b_decl], [], [], [], [])
+    let prog = Program([node_decl, a_decl, b_decl], [], [], [], [], [])
     let sigs = collect_signatures(prog)
     let info = build_recursion_info(sigs)
 
@@ -1888,7 +2003,7 @@ fun main() [
     !! else [ msg = "niedodatnie" ] end msg ]` recznie zbudowane jako
     !! List<Stmt>, i wypisuje wygenerowany tekst Rust linia po linii.
     let body: List<Stmt> = [LetStmt("msg", none(), some(StringLit("", false)), false), IfStmt(BinOp(">", IdentExpr("n"), NumberLit("0")), [AssignStmt(IdentExpr("msg"), "=", StringLit("dodatnie", false))], [], some([AssignStmt(IdentExpr("msg"), "=", StringLit("niedodatnie", false))])), ReturnStmt(some(IdentExpr("msg")))]
-    let empty_sigs = collect_signatures(Program([], [], [], [], []))
+    let empty_sigs = collect_signatures(Program([], [], [], [], [], []))
     let empty_dict1: Dict<Str, Int> = dict()
     let empty_dict2: Dict<Str, Str> = dict()
     let empty_dict3: Dict<Str, Bool> = dict()
@@ -1919,7 +2034,7 @@ fun main() [
     let point_decl = StructDecl("Point", point_fields, [])
     let sum_body: List<Stmt> = [ReturnStmt(some(BinOp("+", NumberLit("1"), NumberLit("2"))))]
     let sum_fun = FunDecl("add_one_two", [], some(TypeRef("Int", none(), none())), sum_body, false, [], false)
-    let demo_prog = Program([point_decl, sum_fun], [], [], [], [])
+    let demo_prog = Program([point_decl, sum_fun], [], [], [], [], [])
     let generated = gen_program(demo_prog)
     let gi = 0
     let gn = generated.len()
