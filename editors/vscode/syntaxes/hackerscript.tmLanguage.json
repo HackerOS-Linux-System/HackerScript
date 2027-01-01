@@ -1,0 +1,52 @@
+{
+  "name": "HackerScript",
+  "scopeName": "source.hcs",
+  "patterns": [
+    {
+      "name": "comment.line.hcs",
+      "match": "!!.*$"
+    },
+    {
+      "name": "string.quoted.double.hcs",
+      "begin": "f?\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.hcs",
+          "match": "\\\\."
+        }
+      ]
+    },
+    {
+      "name": "storage.modifier.annotation.hcs",
+      "match": "@\\w+"
+    },
+    {
+      "match": "\\b(fun|fn)\\s+([A-Za-z_]\\w*)",
+      "captures": {
+        "1": {
+          "name": "keyword.declaration.hcs"
+        },
+        "2": {
+          "name": "entity.name.function.hcs"
+        }
+      }
+    },
+    {
+      "name": "keyword.control.hcs",
+      "match": "\\b(fun|let|const|if|else|elif|while|for|in|return|end|get|import|using|direct|manual|struct|enum|match|break|continue|gc|pub|and|or|not|as|impl|include|native|region|use|async|await|spawn|fn|defer|trait)\\b"
+    },
+    {
+      "name": "constant.language.hcs",
+      "match": "\\b(true|false|null|self)\\b"
+    },
+    {
+      "name": "support.type.hcs",
+      "match": "\\b[A-Z]\\w*\\b"
+    },
+    {
+      "name": "constant.numeric.hcs",
+      "match": "\\b\\d+(\\.\\d+)?\\b"
+    }
+  ]
+}
