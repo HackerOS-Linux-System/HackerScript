@@ -841,6 +841,94 @@ fun infer_expr_type_sv(expr: Expr, sigs: Signatures, vars: Dict<Str, Option<Type
 !!! bezposrednio. Ten maly helper konwertuje `Option<TypeRef>` na Str
 !!! (tylko nazwa najwyzszego poziomu, bez generykow - wystarczy do
 !!! demonstracji) PRZED przekazaniem do `log`.
+!!! Typy zmiennych wiazanych przez galaz `match`, wywnioskowane z typu
+!!! dopasowywanej wartosci: `Some(x)` z `Option<T>`, `Ok(x)`/`Err(e)` z
+!!! `Result<T, E>`, a dla wlasnych `enum` z pol wariantu. Wynik ma dokladnie
+!!! `count` pozycji; `none()` = typ nieznany (tak jak dotad). Pola o typie
+!!! bedacym parametrem generycznym enuma zostaja nieznane.
+fun match_bind_types(subject_type: Option<TypeRef>, variant: Str, count: Int, sigs: Signatures) -> List<Option<TypeRef>> [
+    let out: List<Option<TypeRef>> = []
+    let i = 0
+    while i < count [
+        out.push(none())
+        i = i + 1
+    ]
+    match subject_type [
+        Some(st) -> [
+            let base: Str = st.name.clone()
+            if count == 1 and base == "Option" and variant == "Some" [
+                match st.generic.clone() [
+                    Some(g) -> [
+                        out[0] = some(type_ref_id(g))
+                    ]
+                    None -> [
+                    ]
+                ]
+                end out
+            ]
+            if count == 1 and base == "Result" and variant == "Ok" [
+                match st.generic.clone() [
+                    Some(g) -> [
+                        out[0] = some(type_ref_id(g))
+                    ]
+                    None -> [
+                    ]
+                ]
+                end out
+            ]
+            if count == 1 and base == "Result" and variant == "Err" [
+                match st.generic2.clone() [
+                    Some(g) -> [
+                        out[0] = some(type_ref_id(g))
+                    ]
+                    None -> [
+                    ]
+                ]
+                end out
+            ]
+            match sigs.enums.fetch(base) [
+                Some(decl) -> [
+                    match decl [
+                        EnumDecl(_n, variants, type_params) -> [
+                            let generics = tp_names(type_params.clone())
+                            let v = 0
+                            while v < variants.len() [
+                                let ev = variants[v].clone()
+                                if ev.name == variant [
+                                    let k = 0
+                                    while k < count and k < ev.fields.len() [
+                                        let ft = ev.fields[k].clone()
+                                        let is_param = false
+                                        let g = 0
+                                        while g < generics.len() [
+                                            if generics[g] == ft.name [
+                                                is_param = true
+                                            ]
+                                            g = g + 1
+                                        ]
+                                        if not is_param [
+                                            out[k] = some(ft)
+                                        ]
+                                        k = k + 1
+                                    ]
+                                ]
+                                v = v + 1
+                            ]
+                        ]
+                        _ -> [
+                        ]
+                    ]
+                ]
+                None -> [
+                ]
+            ]
+        ]
+        None -> [
+        ]
+    ]
+    end out
+]
+
 fun type_opt_to_str(t: Option<TypeRef>) -> Str [
     match t [
         Some(tv) -> [
@@ -860,7 +948,7 @@ fun main() [
     let point_fields: List<Param> = [Param("x", some(make_type0("Int")), none()), Param("y", some(make_type0("Int")), none())]
     let point_decl = StructDecl("Point", point_fields, [])
     let make_decl = FunDecl("make", [], some(make_type0("Point")), [], false, [], false)
-    let prog = Program([point_decl, make_decl], [], [], [], [])
+    let prog = Program([point_decl, make_decl], [], [], [], [], [])
     let sigs = collect_signatures(prog)
     let vars: Dict<Str, Option<TypeRef>> = dict()
     let env = TypeEnv(sigs, vars)
@@ -874,4 +962,354 @@ fun main() [
     log("1.5+1 ->", type_opt_to_str(infer_expr_type(e2, env)))
     log("a+b ->", type_opt_to_str(infer_expr_type(e3, env)))
     log("make().x ->", type_opt_to_str(infer_expr_type(e4, env)))
+]
+
+!!! ---- Tabela typow wszystkich wyrazen -----------------------------------
+!!! Wynik `type_table` ma ten sam uklad co `prog.exprs`: pod indeksem `i` stoi typ
+!!! wyrazenia z pozycja `prog.exprs[i]`, albo "" gdy nieznany. Drzewo jest
+!!! przechodzone w kolejnosci zrodla; k-te wystapienie (funkcja, rodzaj, nazwa)
+!!! dostaje k-ta pozycje. Gdy liczby sie nie zgadzaja (np. `+` dopisane przez
+!!! f-string), cala grupa zostaje nieznana - lepiej brak typu niz zly.
+struct TypeWalk [
+    sigs: Signatures,
+    keys: List<Str>,
+    types: List<Str>,
+    scope_count: Int
+]
+
+fun type_text(t: Option<TypeRef>) -> Str [
+    match t [
+        Some(tv) -> [
+            let out: Str = tv.name.clone()
+            match tv.generic.clone() [
+                Some(a) -> [
+                    out = out + "<" + type_text(some(type_ref_id(a)))
+                    match tv.generic2.clone() [
+                        Some(b) -> [
+                            out = out + ", " + type_text(some(type_ref_id(b)))
+                        ]
+                        None -> [
+                        ]
+                    ]
+                    out = out + ">"
+                ]
+                None -> [
+                ]
+            ]
+            end out
+        ]
+        None -> [
+            end ""
+        ]
+    ]
+]
+
+impl TypeWalk [
+    fun add(self, scope: Int, kind: Str, name: Str, t: Option<TypeRef>) [
+        self.keys.push((scope as Str) + " " + kind + " " + name)
+        self.types.push(type_text(t))
+    ]
+
+    fun all(self, es: List<Expr>, vars: Dict<Str, Option<TypeRef>>, scope: Int) [
+        let i = 0
+        while i < es.len() [
+            self.expr(es[i].clone(), vars, scope)
+            i = i + 1
+        ]
+    ]
+
+    fun expr(self, e: Expr, vars: Dict<Str, Option<TypeRef>>, scope: Int) [
+        let t = infer_expr_type_sv(e.clone(), self.sigs, vars)
+        match e.clone() [
+            NumberLit(v) -> [
+                self.add(scope, "num", v.clone(), t)
+            ]
+            StringLit(_s, _d) -> [
+                self.add(scope, "str", "", t)
+            ]
+            BoolLit(b) -> [
+                let word = "false"
+                if b [
+                    word = "true"
+                ]
+                self.add(scope, "bool", word, t)
+            ]
+            NullLit -> [
+                self.add(scope, "null", "", t)
+            ]
+            IdentExpr(n) -> [
+                self.add(scope, "ident", n.clone(), t)
+            ]
+            BinOp(op, l, r) -> [
+                self.expr(l, vars, scope)
+                self.add(scope, "binop", op.clone(), t)
+                self.expr(r, vars, scope)
+            ]
+            UnaryOp(op2, x) -> [
+                self.add(scope, "unop", op2.clone(), t)
+                self.expr(x, vars, scope)
+            ]
+            Call(callee, args) -> [
+                self.expr(callee, vars, scope)
+                self.add(scope, "call", "", t)
+                self.all(args.clone(), vars, scope)
+            ]
+            Index(target, index) -> [
+                self.expr(target, vars, scope)
+                self.add(scope, "index", "", t)
+                self.expr(index, vars, scope)
+            ]
+            Cast(x2, _ty) -> [
+                self.expr(x2, vars, scope)
+                self.add(scope, "cast", "", t)
+            ]
+            TryOp(x3) -> [
+                self.expr(x3, vars, scope)
+                self.add(scope, "try", "", t)
+            ]
+            Attr(x4, field) -> [
+                self.expr(x4, vars, scope)
+                self.add(scope, "attr", field.clone(), t)
+            ]
+            ListLit(items) -> [
+                self.all(items.clone(), vars, scope)
+            ]
+            TupleLit(items2) -> [
+                self.all(items2.clone(), vars, scope)
+            ]
+            Lambda(params, _ret, body) -> [
+                let inner = vars.clone()
+                let p = 0
+                while p < params.len() [
+                    let prm = params[p].clone()
+                    inner.insert(prm.name.clone(), prm.type_ref.clone())
+                    p = p + 1
+                ]
+                self.block(body.clone(), inner, scope, "")
+            ]
+            TypeApp(x5, _targs) -> [
+                self.expr(x5, vars, scope)
+            ]
+        ]
+    ]
+
+    fun block(self, stmts: List<Stmt>, vars: Dict<Str, Option<TypeRef>>, scope: Int, owner: Str) [
+        !! wlasna kopia: `let` z tego bloku nie wycieka na zewnatrz
+        let local = vars.clone()
+        let i = 0
+        while i < stmts.len() [
+            self.stmt(stmts[i].clone(), local, scope, owner)
+            i = i + 1
+        ]
+    ]
+
+    fun stmt(self, s: Stmt, vars: Dict<Str, Option<TypeRef>>, scope: Int, owner: Str) [
+        match s [
+            LetStmt(name, ty, value, _c) -> [
+                let t: Option<TypeRef> = ty.clone()
+                match value.clone() [
+                    Some(v) -> [
+                        match ty.clone() [
+                            Some(_x) -> [
+                            ]
+                            None -> [
+                                t = infer_expr_type_sv(v.clone(), self.sigs, vars)
+                            ]
+                        ]
+                    ]
+                    None -> [
+                    ]
+                ]
+                self.add(scope, "decl", name.clone(), t.clone())
+                match value [
+                    Some(v2) -> [
+                        self.expr(v2.clone(), vars, scope)
+                    ]
+                    None -> [
+                    ]
+                ]
+                vars.insert(name.clone(), t)
+            ]
+            AssignStmt(target, _op, value2) -> [
+                self.expr(target, vars, scope)
+                self.expr(value2, vars, scope)
+            ]
+            FunDecl(_n, params, _r, body, _p, _tp, _as) -> [
+                self.scope_count = self.scope_count + 1
+                let mine: Int = self.scope_count
+                let inner = vars.clone()
+                let p = 0
+                while p < params.len() [
+                    let prm = params[p].clone()
+                    let pt: Option<TypeRef> = prm.type_ref.clone()
+                    if prm.name == "self" and owner != "" [
+                        pt = some(make_type0(owner.clone()))
+                    ]
+                    inner.insert(prm.name.clone(), pt.clone())
+                    if prm.name != "self" [
+                        self.add(mine, "decl", prm.name.clone(), pt)
+                    ]
+                    p = p + 1
+                ]
+                self.block(body.clone(), inner, mine, "")
+            ]
+            IfStmt(cond, body2, elifs, else_body) -> [
+                self.expr(cond, vars, scope)
+                self.block(body2.clone(), vars, scope, "")
+                let a = 0
+                while a < elifs.len() [
+                    let arm = elifs[a].clone()
+                    self.expr(arm.cond.clone(), vars, scope)
+                    self.block(arm.body.clone(), vars, scope, "")
+                    a = a + 1
+                ]
+                match else_body [
+                    Some(eb) -> [
+                        self.block(eb.clone(), vars, scope, "")
+                    ]
+                    None -> [
+                    ]
+                ]
+            ]
+            WhileStmt(cond2, body3) -> [
+                self.expr(cond2, vars, scope)
+                self.block(body3.clone(), vars, scope, "")
+            ]
+            ForStmt(var, iterable, body4) -> [
+                let et: Option<TypeRef> = none()
+                match infer_expr_type_sv(iterable.clone(), self.sigs, vars) [
+                    Some(it) -> [
+                        match it.generic.clone() [
+                            Some(g) -> [
+                                et = some(type_ref_id(g))
+                            ]
+                            None -> [
+                            ]
+                        ]
+                    ]
+                    None -> [
+                    ]
+                ]
+                vars.insert(var.clone(), et.clone())
+                self.add(scope, "decl", var.clone(), et)
+                self.expr(iterable, vars, scope)
+                self.block(body4.clone(), vars, scope, "")
+            ]
+            ReturnStmt(value3) -> [
+                match value3 [
+                    Some(rv) -> [
+                        self.expr(rv.clone(), vars, scope)
+                    ]
+                    None -> [
+                    ]
+                ]
+            ]
+            ExprStmt(x) -> [
+                self.expr(x, vars, scope)
+            ]
+            ManualBlock(body5) -> [
+                self.block(body5.clone(), vars, scope, "")
+            ]
+            MatchStmt(subject, arms) -> [
+                let st = infer_expr_type_sv(subject.clone(), self.sigs, vars)
+                self.expr(subject, vars, scope)
+                let m = 0
+                while m < arms.len() [
+                    let arm2 = arms[m].clone()
+                    let inner2 = vars.clone()
+                    let bt = match_bind_types(st.clone(), arm2.variant.clone(), arm2.binds.len(), self.sigs)
+                    let b = 0
+                    while b < arm2.binds.len() [
+                        inner2.insert(arm2.binds[b].clone(), bt[b].clone())
+                        self.add(scope, "decl", arm2.binds[b].clone(), bt[b].clone())
+                        b = b + 1
+                    ]
+                    self.block(arm2.body.clone(), inner2, scope, "")
+                    m = m + 1
+                ]
+            ]
+            ImplDecl(struct_name, methods, _tp2) -> [
+                self.block(methods.clone(), vars, scope, struct_name.clone())
+            ]
+            _ -> [
+            ]
+        ]
+    ]
+]
+
+fun type_table(prog: Program, sigs: Signatures) -> List<Str> [
+    let walk = TypeWalk(sigs, [], [], 0)
+    let vars: Dict<Str, Option<TypeRef>> = dict()
+    walk.block(prog.body.clone(), vars, 0, "")
+
+    !! ile razy kazdy klucz wystapil w AST i w tabeli pozycji
+    let slots: Dict<Str, List<Int>> = dict()
+    let i = 0
+    while i < walk.keys.len() [
+        let k: Str = walk.keys[i].clone()
+        let list: List<Int> = []
+        match slots.fetch(k.clone()) [
+            Some(have) -> [
+                list = have.clone()
+            ]
+            None -> [
+            ]
+        ]
+        list.push(i)
+        slots.insert(k, list)
+        i = i + 1
+    ]
+    let total: Dict<Str, Int> = dict()
+    let keys: List<Str> = []
+    let j = 0
+    while j < prog.exprs.len() [
+        let e = prog.exprs[j].clone()
+        let key = (e.scope as Str) + " " + e.kind + " " + e.name
+        keys.push(key.clone())
+        let n = 0
+        match total.fetch(key.clone()) [
+            Some(c) -> [
+                n = c
+            ]
+            None -> [
+            ]
+        ]
+        total.insert(key, n + 1)
+        j = j + 1
+    ]
+    let seen: Dict<Str, Int> = dict()
+    let out: List<Str> = []
+    let q = 0
+    while q < keys.len() [
+        let key2: Str = keys[q].clone()
+        let nth = 0
+        match seen.fetch(key2.clone()) [
+            Some(c2) -> [
+                nth = c2
+            ]
+            None -> [
+            ]
+        ]
+        seen.insert(key2.clone(), nth + 1)
+        let found = ""
+        match slots.fetch(key2.clone()) [
+            Some(list2) -> [
+                match total.fetch(key2.clone()) [
+                    Some(want) -> [
+                        if list2.len() == want [
+                            let at: Int = list2[nth]
+                            found = walk.types[at].clone()
+                        ]
+                    ]
+                    None -> [
+                    ]
+                ]
+            ]
+            None -> [
+            ]
+        ]
+        out.push(found)
+        q = q + 1
+    ]
+    end out
 ]
