@@ -1,5 +1,8 @@
 include <diagnostics>
 include <lexer>
+include <ast_nodes>
+include <parser>
+include <typeinfer>
 get <std:json> import <json_escape_string>
 get <std:string> import <str_trim::str_starts_with::str_join::str_split::str_ends_with::str_contains::str_index_of>
 get <std:io> import <read_file_or::file_readable>
@@ -588,6 +591,588 @@ fun lsp_resolve_decl(lines: List<Str>, line: Int, character: Int) -> Option<Decl
 ]
 
 !!! textDocument/definition -> Location albo `null`.
+!!! ---- Zapytania oparte na AST (pozycje z `Program.exprs`) ----------------
+!!! Gdy plik sie nie parsuje, funkcje zwracaja "nie wiem" i dziala dotychczasowe
+!!! dopasowanie tekstowe.
+
+fun lsp_ast_entry_at(exprs: List<ExprPos>, line: Int, col: Int) -> Int [
+    let i = 0
+    while i < exprs.len() [
+        if exprs[i].kind == "ident" or exprs[i].kind == "decl" [
+            if exprs[i].line == line and col >= exprs[i].col and col <= exprs[i].col + exprs[i].len [
+                end i
+            ]
+        ]
+        i = i + 1
+    ]
+    end -1
+]
+
+!!! Indeks deklaracji (`let`, parametr, `for`, galaz `match`) w tej samej funkcji.
+fun lsp_ast_local_decl(exprs: List<ExprPos>, name: Str, scope: Int) -> Int [
+    if scope == 0 [
+        end -1
+    ]
+    let i = 0
+    while i < exprs.len() [
+        if exprs[i].kind == "decl" and exprs[i].scope == scope and exprs[i].name == name [
+            end i
+        ]
+        i = i + 1
+    ]
+    end -1
+]
+
+!!! Wystapienia zmiennej lokalnej pod kursorem jako indeksy w `exprs`; pusta lista =
+!!! to nie jest zmienna lokalna. `line`/`col` sa 1-based.
+fun lsp_ast_local_refs(exprs: List<ExprPos>, line: Int, col: Int) -> List<Int> [
+    let out: List<Int> = []
+    let at = lsp_ast_entry_at(exprs.clone(), line, col)
+    if at < 0 [
+        end out
+    ]
+    let name: Str = exprs[at].name.clone()
+    let scope: Int = exprs[at].scope
+    if lsp_ast_local_decl(exprs.clone(), name.clone(), scope) < 0 [
+        end out
+    ]
+    let i = 0
+    while i < exprs.len() [
+        if (exprs[i].kind == "ident" or exprs[i].kind == "decl") and exprs[i].scope == scope and exprs[i].name == name [
+            out.push(i)
+        ]
+        i = i + 1
+    ]
+    end out
+]
+
+fun lsp_type_str(t: Option<TypeRef>) -> Str [
+    match t [
+        Some(tv) -> [
+            let out: Str = tv.name.clone()
+            match tv.generic.clone() [
+                Some(a) -> [
+                    out = out + "<" + lsp_type_str(some(type_ref_id(a)))
+                    match tv.generic2.clone() [
+                        Some(b) -> [
+                            out = out + ", " + lsp_type_str(some(type_ref_id(b)))
+                        ]
+                        None -> [
+                        ]
+                    ]
+                    out = out + ">"
+                ]
+                None -> [
+                ]
+            ]
+            end out
+        ]
+        None -> [
+            end "?"
+        ]
+    ]
+]
+
+!!! Typy zmiennych w instrukcjach, z uwzglednieniem galezi `match`. Wynik to
+!!! pary "nazwa" -> "Typ" (ostatnia deklaracja wygrywa).
+fun lsp_ast_walk_types(stmts: List<Stmt>, sigs: Signatures, vars: Dict<Str, Option<TypeRef>>, names: List<Str>, types: List<Str>) [
+    let i = 0
+    while i < stmts.len() [
+        let s = stmts[i].clone()
+        match s [
+            LetStmt(name, ty, value, _c) -> [
+                let t: Option<TypeRef> = ty.clone()
+                match ty [
+                    Some(_t) -> [
+                    ]
+                    None -> [
+                        match value [
+                            Some(v) -> [
+                                t = infer_expr_type_sv(v.clone(), sigs, vars)
+                            ]
+                            None -> [
+                            ]
+                        ]
+                    ]
+                ]
+                vars.insert(name.clone(), t.clone())
+                names.push(name.clone())
+                types.push(lsp_type_str(t))
+            ]
+            FunDecl(_n, params, _r, body, _p, _tp, _as) -> [
+                let inner = vars.clone()
+                let p = 0
+                while p < params.len() [
+                    let prm = params[p].clone()
+                    inner.insert(prm.name.clone(), prm.type_ref.clone())
+                    names.push(prm.name.clone())
+                    types.push(lsp_type_str(prm.type_ref.clone()))
+                    p = p + 1
+                ]
+                lsp_ast_walk_types(body.clone(), sigs, inner, names, types)
+            ]
+            IfStmt(_c, body, elifs, else_body) -> [
+                lsp_ast_walk_types(body.clone(), sigs, vars, names, types)
+                let e = 0
+                while e < elifs.len() [
+                    let arm = elifs[e].clone()
+                    lsp_ast_walk_types(arm.body.clone(), sigs, vars, names, types)
+                    e = e + 1
+                ]
+                match else_body [
+                    Some(eb) -> [
+                        lsp_ast_walk_types(eb.clone(), sigs, vars, names, types)
+                    ]
+                    None -> [
+                    ]
+                ]
+            ]
+            WhileStmt(_c, body) -> [
+                lsp_ast_walk_types(body.clone(), sigs, vars, names, types)
+            ]
+            ForStmt(_v, _it, body) -> [
+                lsp_ast_walk_types(body.clone(), sigs, vars, names, types)
+            ]
+            MatchStmt(subject, arms) -> [
+                let st = infer_expr_type_sv(subject.clone(), sigs, vars)
+                let m = 0
+                while m < arms.len() [
+                    let arm = arms[m].clone()
+                    let bt = match_bind_types(st.clone(), arm.variant.clone(), arm.binds.len(), sigs)
+                    let b = 0
+                    while b < arm.binds.len() [
+                        vars.insert(arm.binds[b].clone(), bt[b].clone())
+                        names.push(arm.binds[b].clone())
+                        types.push(lsp_type_str(bt[b].clone()))
+                        b = b + 1
+                    ]
+                    lsp_ast_walk_types(arm.body.clone(), sigs, vars, names, types)
+                    m = m + 1
+                ]
+            ]
+            ImplDecl(_n, methods, _tp) -> [
+                lsp_ast_walk_types(methods.clone(), sigs, vars, names, types)
+            ]
+            _ -> [
+            ]
+        ]
+        i = i + 1
+    ]
+]
+
+!!! Typ zmiennej widoczny przed linia `line` (1-based) w funkcji, ktora ja zawiera.
+!!! Zwraca pelny zapis typu albo "".
+fun lsp_ast_full_type(source: Str, line: Int, var: Str) -> Str [
+    let parsed = parse_checked(source)
+    let prog = parsed.program.clone()
+    let start = 0
+    let k = 0
+    while k < prog.body.len() and k < prog.top_lines.len() [
+        if prog.top_lines[k] <= line [
+            start = k
+        ]
+        k = k + 1
+    ]
+    if prog.body.len() == 0 [
+        end ""
+    ]
+    let sigs = collect_signatures(prog.clone())
+    let vars: Dict<Str, Option<TypeRef>> = dict()
+    let names: List<Str> = []
+    let types: List<Str> = []
+    let one: List<Stmt> = [prog.body[start].clone()]
+    lsp_ast_walk_types(one, sigs, vars, names, types)
+    let out = ""
+    let i = 0
+    while i < names.len() [
+        if names[i] == var [
+            out = types[i].clone()
+        ]
+        i = i + 1
+    ]
+    end out
+]
+
+!!! Jak wyzej, ale sama nazwa typu bez parametrow (`List<Int>` -> `List`).
+fun lsp_ast_var_type(source: Str, line: Int, var: Str) -> Str [
+    let full = lsp_ast_full_type(source, line, var)
+    let out = ""
+    let i = 0
+    while i < full.len() [
+        let c = full.char_at(i)
+        if c == "<" [
+            end out
+        ]
+        out = out + c
+        i = i + 1
+    ]
+    end out
+]
+
+!!! Nazwy pol i metod `struct`.
+fun lsp_ast_struct_members(source: Str, ty: Str) -> List<Str> [
+    let parsed = parse_checked(source)
+    let prog = parsed.program.clone()
+    let out: List<Str> = []
+    let i = 0
+    while i < prog.body.len() [
+        let s = prog.body[i].clone()
+        match s [
+            StructDecl(name, fields, _tp) -> [
+                if name == ty [
+                    let f = 0
+                    while f < fields.len() [
+                        let fld = fields[f].clone()
+                        out.push(fld.name.clone())
+                        f = f + 1
+                    ]
+                ]
+            ]
+            ImplDecl(name, methods, _tp) -> [
+                if name == ty [
+                    let m = 0
+                    while m < methods.len() [
+                        match methods[m].clone() [
+                            FunDecl(fname, _p, _r, _b, _pub, _tp2, _as) -> [
+                                out.push(fname.clone())
+                            ]
+                            _ -> [
+                            ]
+                        ]
+                        m = m + 1
+                    ]
+                ]
+            ]
+            _ -> [
+            ]
+        ]
+        i = i + 1
+    ]
+    end out
+]
+
+!!! ---- Symbole globalne i skladowe --------------------------------------
+
+!!! Indeks dowolnej nazwy (takze deklaracji, typu, pola) pod kursorem.
+fun lsp_ast_name_at(exprs: List<ExprPos>, line: Int, col: Int) -> Int [
+    let i = 0
+    while i < exprs.len() [
+        let k: Str = exprs[i].kind.clone()
+        if k == "ident" or k == "decl" or k == "def" or k == "type" or k == "field" or k == "method" or k == "attr" or k == "variant" [
+            if exprs[i].line == line and col >= exprs[i].col and col <= exprs[i].col + exprs[i].len [
+                end i
+            ]
+        ]
+        i = i + 1
+    ]
+    end -1
+]
+
+fun lsp_is_member_kind(kind: Str) -> Bool [
+    end kind == "field" or kind == "method" or kind == "attr"
+]
+
+!!! Pliki `.hcs` workspace'u jako pary uri, tekst (otwarty dokument z pamieci).
+fun lsp_workspace_sources(uri: Str, source: Str) -> List<Str> [
+    let out: List<Str> = [uri.clone(), source.clone()]
+    let path = lsp_path_of_uri(uri.clone())
+    let root = lsp_workspace_root(lsp_dir_of_path(path.clone()))
+    let files = lsp_collect_hcs_files(root, 0)
+    let k = 0
+    while k < files.len() [
+        if files[k] != path [
+            let txt = read_file_or(files[k].clone(), "")
+            if txt != "" [
+                out.push("file://" + files[k].clone())
+                out.push(txt)
+            ]
+        ]
+        k = k + 1
+    ]
+    end out
+]
+
+!!! Typ, do ktorego nalezy skladowa: dla deklaracji `struct`/`impl`, w ktorej stoi,
+!!! dla `x.pole` typ zmiennej `x` (`self` = otaczajacy `impl`). "" = nieznany.
+fun lsp_ast_owner(source: Str, prog: Program, at: Int) -> Str [
+    let e = prog.exprs[at].clone()
+    let recv = ""
+    if e.kind == "attr" [
+        if at == 0 [
+            end ""
+        ]
+        let prev = prog.exprs[at - 1].clone()
+        if prev.kind != "ident" or prev.line != e.line or prev.col + prev.len + 1 != e.col [
+            end ""
+        ]
+        if prev.name != "self" [
+            end lsp_ast_var_type(source, e.line, prev.name.clone())
+        ]
+        recv = "self"
+    ]
+    let start = -1
+    let k = 0
+    while k < prog.body.len() and k < prog.top_lines.len() [
+        if prog.top_lines[k] <= e.line [
+            start = k
+        ]
+        k = k + 1
+    ]
+    if start < 0 [
+        end ""
+    ]
+    match prog.body[start].clone() [
+        StructDecl(name, _f, _tp) -> [
+            end name.clone()
+        ]
+        ImplDecl(name, _m, _tp2) -> [
+            end name.clone()
+        ]
+        _ -> [
+            end ""
+        ]
+    ]
+]
+
+!!! `references` / `rename` symbolu globalnego albo skladowej (pole, metoda) po AST
+!!! wszystkich plikow. "" = nie dotyczy (uzyj sciezki tekstowej), "null" = `rename`
+!!! odmowiony: nazwa skladowej ma kilka deklaracji albo zadnej, a bez typu odbiorcy
+!!! nie da sie bezpiecznie wybrac wystapien.
+!!! Plik, ktory sie nie parsuje, jest przeszukiwany tekstowo.
+fun lsp_ast_symbol_json(uri: Str, source: Str, line: Int, character: Int, new_name: Str) -> Str [
+    let here = parse_checked(source.clone())
+    let prog = here.program.clone()
+    let at = lsp_ast_name_at(prog.exprs.clone(), line + 1, character + 1)
+    if at < 0 [
+        end ""
+    ]
+    let target = prog.exprs[at].clone()
+    let name: Str = target.name.clone()
+    let member = lsp_is_member_kind(target.kind.clone())
+    let files = lsp_workspace_sources(uri, source)
+    let items: List<Str> = []
+    let file_uris: List<Str> = []
+    let file_edits: List<Str> = []
+    let decls = 0
+    !! skladowa zadeklarowana w kilku miejscach: rozroznia ja typ odbiorcy
+    let owner = ""
+    let ambiguous = false
+    let unsure = false
+    if member [
+        let declared = 0
+        let d = 0
+        while d + 1 < files.len() [
+            let dp = parse_checked(files[d + 1].clone())
+            let dprog = dp.program.clone()
+            let j = 0
+            while j < dprog.exprs.len() [
+                if dprog.exprs[j].name == name and (dprog.exprs[j].kind == "field" or dprog.exprs[j].kind == "method") [
+                    declared = declared + 1
+                ]
+                j = j + 1
+            ]
+            d = d + 2
+        ]
+        if declared > 1 [
+            ambiguous = true
+            owner = lsp_ast_owner(files[1].clone(), prog.clone(), at)
+        ]
+    ]
+    let f = 0
+    while f + 1 < files.len() [
+        let furi: Str = files[f].clone()
+        let parsed = parse_checked(files[f + 1].clone())
+        let fprog = parsed.program.clone()
+        let ranges: List<Str> = []
+        if parsed.errors.len() > 0 [
+            if ambiguous [
+                unsure = true
+            ]
+            let flines = split_lines(files[f + 1].clone())
+            let li = 0
+            while li < flines.len() [
+                let cols = lsp_word_cols(flines[li].clone(), unreserve_ident(name.clone(), true))
+                let c = 0
+                while c < cols.len() [
+                    ranges.push(lsp_range_json(li, cols[c], cols[c] + unreserve_ident(name.clone(), true).len()))
+                    c = c + 1
+                ]
+                li = li + 1
+            ]
+        ] else [
+            let i = 0
+            while i < fprog.exprs.len() [
+                let e = fprog.exprs[i].clone()
+                if e.name == name [
+                    let take = false
+                    if member [
+                        take = lsp_is_member_kind(e.kind.clone())
+                        if take and ambiguous and owner != "" [
+                            let other = lsp_ast_owner(files[f + 1].clone(), fprog.clone(), i)
+                            !! `trait` wiaze kilka typow - tego nie rozstrzygamy
+                            if other == "" or (other.len() > 0 and other.char_at(0) == "@") [
+                                unsure = true
+                            ] elif other != owner [
+                                take = false
+                            ]
+                        ]
+                        if take and (e.kind == "field" or e.kind == "method") [
+                            decls = decls + 1
+                        ]
+                    ] else [
+                        if e.kind == "def" or e.kind == "variant" or (e.kind == "decl" and e.scope == 0) [
+                            decls = decls + 1
+                            take = true
+                        ] elif e.kind == "type" [
+                            take = true
+                        ] elif e.kind == "ident" [
+                            !! lokalna zmienna o tej samej nazwie przeslania symbol globalny
+                            take = lsp_ast_local_decl(fprog.exprs.clone(), name.clone(), e.scope) < 0
+                        ]
+                    ]
+                    if take [
+                        ranges.push(lsp_range_json(e.line - 1, e.col - 1, e.col - 1 + e.len))
+                    ]
+                ]
+                i = i + 1
+            ]
+        ]
+        let edits: List<Str> = []
+        let r = 0
+        while r < ranges.len() [
+            items.push("{\"uri\":" + json_escape_string(furi.clone()) + ",\"range\":" + ranges[r].clone() + "}")
+            edits.push("{\"range\":" + ranges[r].clone() + ",\"newText\":" + json_escape_string(new_name.clone()) + "}")
+            r = r + 1
+        ]
+        if edits.len() > 0 [
+            file_uris.push(furi)
+            file_edits.push(str_join(edits, ","))
+        ]
+        f = f + 2
+    ]
+    if not member and decls == 0 [
+        end ""
+    ]
+    if new_name == "" [
+        end "[" + str_join(items, ",") + "]"
+    ]
+    if member and (decls != 1 or unsure or (ambiguous and owner == "")) [
+        end "null"
+    ]
+    let changes: List<Str> = []
+    let u = 0
+    while u < file_uris.len() [
+        changes.push(json_escape_string(file_uris[u].clone()) + ":[" + file_edits[u].clone() + "]")
+        u = u + 1
+    ]
+    end "{\"changes\":{" + str_join(changes, ",") + "}}"
+]
+
+!!! `definition` pola/metody: skok, gdy w dokumencie jest dokladnie jedna deklaracja.
+fun lsp_ast_member_definition(uri: Str, exprs: List<ExprPos>, line: Int, col: Int) -> Str [
+    let at = lsp_ast_name_at(exprs.clone(), line, col)
+    if at < 0 [
+        end ""
+    ]
+    let target = exprs[at].clone()
+    if not lsp_is_member_kind(target.kind.clone()) [
+        end ""
+    ]
+    let found = -1
+    let count = 0
+    let i = 0
+    while i < exprs.len() [
+        if exprs[i].name == target.name and (exprs[i].kind == "field" or exprs[i].kind == "method") [
+            found = i
+            count = count + 1
+        ]
+        i = i + 1
+    ]
+    if count != 1 [
+        end ""
+    ]
+    let d = exprs[found].clone()
+    end "{\"uri\":" + json_escape_string(uri) + ",\"range\":" + lsp_range_json(d.line - 1, d.col - 1, d.col - 1 + d.len) + "}"
+]
+
+!!! `definition` zmiennej lokalnej z AST; "" = uzyj sciezki tekstowej.
+fun lsp_ast_definition_json(uri: Str, source: Str, line: Int, character: Int) -> Str [
+    let parsed = parse_checked(source)
+    if parsed.errors.len() > 0 [
+        end ""
+    ]
+    let prog = parsed.program.clone()
+    let refs = lsp_ast_local_refs(prog.exprs.clone(), line + 1, character + 1)
+    if refs.len() == 0 [
+        end lsp_ast_member_definition(uri, prog.exprs.clone(), line + 1, character + 1)
+    ]
+    let at: Int = refs[0]
+    let d = prog.exprs[at].clone()
+    end "{\"uri\":" + json_escape_string(uri) + ",\"range\":" + lsp_range_json(d.line - 1, d.col - 1, d.col - 1 + d.len) + "}"
+]
+
+!!! `references` (new_name == "") i `rename` zmiennej lokalnej; "" = sciezka tekstowa.
+fun lsp_ast_edits_json(uri: Str, source: Str, line: Int, character: Int, new_name: Str) -> Str [
+    let parsed = parse_checked(source.clone())
+    if parsed.errors.len() > 0 [
+        end ""
+    ]
+    let prog = parsed.program.clone()
+    let refs = lsp_ast_local_refs(prog.exprs.clone(), line + 1, character + 1)
+    if refs.len() == 0 [
+        end lsp_ast_symbol_json(uri, source, line, character, new_name)
+    ]
+    let items: List<Str> = []
+    let i = 0
+    while i < refs.len() [
+        let at: Int = refs[i]
+        let e = prog.exprs[at].clone()
+        let range = lsp_range_json(e.line - 1, e.col - 1, e.col - 1 + e.len)
+        if new_name == "" [
+            items.push("{\"uri\":" + json_escape_string(uri.clone()) + ",\"range\":" + range + "}")
+        ] else [
+            items.push("{\"range\":" + range + ",\"newText\":" + json_escape_string(new_name.clone()) + "}")
+        ]
+        i = i + 1
+    ]
+    if new_name == "" [
+        end "[" + str_join(items, ",") + "]"
+    ]
+    end "{\"changes\":{" + json_escape_string(uri) + ":[" + str_join(items, ",") + "]}}"
+]
+
+!!! `hover` zmiennej lokalnej: jej wywnioskowany typ; "" = sciezka tekstowa.
+fun lsp_ast_hover_json(source: Str, line: Int, character: Int) -> Str [
+    let parsed = parse_checked(source.clone())
+    if parsed.errors.len() > 0 [
+        end ""
+    ]
+    let prog = parsed.program.clone()
+    let refs = lsp_ast_local_refs(prog.exprs.clone(), line + 1, character + 1)
+    if refs.len() == 0 [
+        !! pole, wynik wywolania itd. - z tabeli typow wszystkich wyrazen
+        let at = lsp_ast_name_at(prog.exprs.clone(), line + 1, character + 1)
+        if at < 0 [
+            end ""
+        ]
+        let table = type_table(prog.clone(), collect_signatures(prog.clone()))
+        let shown: Str = table[at].clone()
+        if shown == "" or prog.exprs[at].kind != "attr" [
+            end ""
+        ]
+        let text = "```hs\n." + prog.exprs[at].name + ": " + shown + "\n```"
+        end "{\"contents\":{\"kind\":\"markdown\",\"value\":" + json_escape_string(text) + "}}"
+    ]
+    let first: Int = refs[0]
+    let name: Str = prog.exprs[first].name.clone()
+    let ty = lsp_ast_full_type(source, line + 1, name.clone())
+    if ty == "" or ty == "?" [
+        end ""
+    ]
+    let md = "```hs\n" + name + ": " + ty + "\n```"
+    end "{\"contents\":{\"kind\":\"markdown\",\"value\":" + json_escape_string(md) + "}}"
+]
+
 fun lsp_definition_json(uri: Str, source: Str, line: Int, character: Int) -> Str [
     let lines = split_lines(source)
     let word = lsp_word_at(lsp_line_or_empty(lines.clone(), line), character)
@@ -691,6 +1276,10 @@ fun lsp_hover_json(source: Str, line: Int, character: Int) -> Str [
     let word = lsp_word_at(lsp_line_or_empty(lines.clone(), line), character)
     if word == "" [
         end "null"
+    ]
+    let from_ast = lsp_ast_hover_json(source.clone(), line, character)
+    if from_ast != "" [
+        end from_ast
     ]
     let text = ""
     let hover_decl = lsp_resolve_decl(lines.clone(), line, character)
@@ -1045,6 +1634,10 @@ fun lsp_rename_json(uri: Str, source: Str, line: Int, character: Int, new_name: 
     if word == "" or not lsp_valid_new_name(new_name.clone()) [
         end "null"
     ]
+    let ast_edits = lsp_ast_edits_json(uri.clone(), source.clone(), line, character, new_name.clone())
+    if ast_edits != "" [
+        end ast_edits
+    ]
     let gfiles = lsp_global_symbol_files(uri.clone(), source.clone(), line, character, word.clone())
     if gfiles.len() > 0 [
         let changes = ""
@@ -1103,6 +1696,10 @@ fun lsp_references_json(uri: Str, source: Str, line: Int, character: Int) -> Str
     let word = lsp_word_at(lsp_line_or_empty(lines.clone(), line), character)
     if word == "" [
         end "[]"
+    ]
+    let ast_refs = lsp_ast_edits_json(uri.clone(), source.clone(), line, character, "")
+    if ast_refs != "" [
+        end ast_refs
     ]
     let gfiles = lsp_global_symbol_files(uri.clone(), source.clone(), line, character, word.clone())
     if gfiles.len() > 0 [
@@ -1256,6 +1853,10 @@ fun lsp_sibling_includes(lines: List<Str>) -> List<Str> [
 !!! szuka w plikach `include <nazwa>` lezacych obok (z dysku). Zwraca
 !!! Location albo `null`.
 fun lsp_definition_multi_json(uri: Str, source: Str, line: Int, character: Int) -> Str [
+    let from_ast = lsp_ast_definition_json(uri.clone(), source.clone(), line, character)
+    if from_ast != "" [
+        end from_ast
+    ]
     let local = lsp_definition_json(uri.clone(), source.clone(), line, character)
     if local != "null" [
         end local
