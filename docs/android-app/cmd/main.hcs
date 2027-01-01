@@ -1,0 +1,108 @@
+use <os:android>
+use <lang:kotlin>
+
+!! Lista zadan w Jetpack Compose: dodawanie, odhaczanie, usuwanie, licznik.
+!! Stan trzyma ViewModel, wiec przetrwa obrot ekranu.
+!! Budowanie (w katalogu docs/android-app, wymaga ANDROID_HOME i JDK 17+):
+!!     hackerc build .
+
+package com.hackeros.demo
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewmodel.compose.viewModel
+
+struct Task [ id: Int, title: Str, done: Bool = false ]
+
+class TasksViewModel : ViewModel() [
+    var tasks by mutableStateOf(listOf<Task>())
+        private set
+
+    var draft by mutableStateOf("")
+
+    private var nextId = 1
+
+    val remaining: Int
+        get() = tasks.count [ not it.done ]
+
+    fun add() [
+        let title = draft.trim()
+        if title.isEmpty() [
+            end
+        ]
+        tasks = tasks + Task(nextId, title)
+        nextId += 1
+        draft = ""
+    ]
+
+    fun toggle(id: Int) [
+        tasks = tasks.map [ if (it.id == id) [ it.copy(done = not it.done) ] else [ it ] ]
+    ]
+
+    fun remove(id: Int) [
+        tasks = tasks.filter [ it.id != id ]
+    ]
+]
+
+@Composable
+fun TaskRow(task: Task, onToggle: () -> Unit, onRemove: () -> Unit) [
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) [
+        Checkbox(checked = task.done, onCheckedChange = [ onToggle() ])
+        Text(task.title, modifier = Modifier.weight(1f))
+        TextButton(onClick = onRemove) [
+            Text("Usun")
+        ]
+    ]
+]
+
+@Composable
+fun TasksScreen(model: TasksViewModel = viewModel()) [
+    Column(modifier = Modifier.fillMaxSize().padding(16.dp)) [
+        Text("Zadania (${model.remaining} do zrobienia)", style = MaterialTheme.typography.headlineSmall)
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) [
+            OutlinedTextField(
+                value = model.draft,
+                onValueChange = [ model.draft = it ],
+                modifier = Modifier.weight(1f),
+                singleLine = true
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Button(onClick = [ model.add() ]) [
+                Text("Dodaj")
+            ]
+        ]
+        Spacer(modifier = Modifier.height(12.dp))
+        LazyColumn [
+            items(model.tasks, key = [ it.id ]) [ task ->
+                TaskRow(task, onToggle = [ model.toggle(task.id) ], onRemove = [ model.remove(task.id) ])
+            ]
+        ]
+    ]
+]
+
+class MainActivity : ComponentActivity() [
+    override fun onCreate(savedInstanceState: Bundle?) [
+        super.onCreate(savedInstanceState)
+        setContent [
+            MaterialTheme [
+                Surface(modifier = Modifier.fillMaxSize()) [
+                    TasksScreen()
+                ]
+            ]
+        ]
+    ]
+]
