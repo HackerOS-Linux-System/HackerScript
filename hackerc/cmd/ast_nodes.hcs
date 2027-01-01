@@ -139,6 +139,19 @@ enum Stmt [
     ImplDecl(Str, List<Stmt>, List<Str>)
 ]
 
+!!! POZYCJE WYRAZEN. Jak tabela instrukcji nizej: plaska lista obok drzewa, wiec
+!!! dopasowania `Expr` sie nie zmieniaja. `kind`: ident, num, str, bool, null, call,
+!!! attr, index, cast, try, binop, unop oraz "decl" (nazwa w `let`/parametrze/`for`/
+!!! galezi `match`), "def"/"field"/"method"/"variant" (deklaracje) i "type" (nazwa typu). `scope` to numer funkcji (0 = najwyzszy poziom).
+struct ExprPos [
+    line: Int,
+    col: Int,
+    len: Int,
+    kind: Str,
+    name: Str,
+    scope: Int
+]
+
 !!! Caly program - lista instrukcji/deklaracji najwyzszego poziomu.
 !!! 0.6 - POZYCJE: `lines`/`cols`/`tags` to tabela pozycji WSZYSTKICH instrukcji
 !!! w kolejnosci pre-order (instrukcja, potem jej zagniezdzone instrukcje w
@@ -153,7 +166,8 @@ struct Program [
     lines: List<Int>,
     cols: List<Int>,
     tags: List<Str>,
-    top_lines: List<Int>
+    top_lines: List<Int>,
+    exprs: List<ExprPos>
 ]
 
 !!! Demonstracyjne uzycie - buduje reczne AST dla `fun add(a: Int, b:
@@ -166,7 +180,7 @@ fun main() [
     let b_param = Param("b", some(int_type.clone()), none())
     let body: List<Stmt> = [ReturnStmt(some(BinOp("+", IdentExpr("a"), IdentExpr("b"))))]
     let f = FunDecl("add", [a_param, b_param], some(int_type), body, false, [], false)
-    let prog = Program([f], [], [], [], [])
+    let prog = Program([f], [], [], [], [], [])
     log("instrukcje w programie:", prog.body.len())
 ]
 
