@@ -27,7 +27,13 @@ struct Parser [
     !! (0.7) instrukcje dopisane przez desugaring (np. `let (a, b) = e`) - petle
     !! blokow oprozniaja je zaraz po instrukcji, która je wytworzyła.
     pending: List<Stmt>,
-    tmp_counter: Int
+    tmp_counter: Int,
+    exprs: List<ExprPos>,
+    !! numer biezacej funkcji i licznik funkcji (dla `ExprPos.scope`)
+    scope: Int,
+    scope_count: Int,
+    !! biezace zagniezdzenie wyrazen, blokow i typow (limit: patrz `too_deep`)
+    depth: Int
 ]
 
 impl Parser [
@@ -150,6 +156,39 @@ impl Parser [
         end comments
     ]
 
+    !!! Zapisuje pozycje wyrazenia zaczynajacego sie tokenem `t`.
+    fun mark(self, t: Token, kind: Str, name: Str) [
+        !! `box` -> `box_` w lekserze (slowo zarezerwowane Rusta): w pliku stoi krotsza nazwa
+        let shown = unreserve_ident(t.value.clone(), t.kind == Ident)
+        let n = shown.len()
+        self.exprs.push(ExprPos(t.line, t.col, max_int(1, n), kind, name, self.scope))
+    ]
+
+    !!! Chroni przed przepelnieniem stosu: powyzej limitu zglasza blad i
+    !!! przeskakuje na koniec pliku, wiec rekurencja sie zwija.
+    fun too_deep(self) -> Bool [
+        if self.depth < 200 [
+            end false
+        ]
+        let t = self.cur()
+        if t.kind != Eof [
+            self.push_error("zbyt gleboko zagniezdzony kod (limit 200 poziomow)", t.line, t.col, 1)
+        ]
+        self.pos = self.toks.len() - 1
+        end true
+    ]
+
+    !!! Dlugi lancuch `a + b + c + ...` to tak samo glebokie drzewo jak nawiasy.
+    fun too_long(self, terms: Int) -> Bool [
+        if terms <= 1000 [
+            end false
+        ]
+        let t = self.cur()
+        self.push_error("zbyt dlugie wyrazenie (limit 1000 operatorow tego samego rodzaju pod rzad)", t.line, t.col, 1)
+        self.pos = self.toks.len() - 1
+        end true
+    ]
+
     !!! -- program --------------------------------------------------------
 
     fun parse_program(self) -> Program [
@@ -168,7 +207,7 @@ impl Parser [
             ]
             self.skip_newlines_collect_comments()
         ]
-        end Program(body, self.stmt_lines.clone(), self.stmt_cols.clone(), self.stmt_tags.clone(), top_lines)
+        end Program(body, self.stmt_lines.clone(), self.stmt_cols.clone(), self.stmt_tags.clone(), top_lines, self.exprs.clone())
     ]
 
     !!! -- instrukcje -------------------------------------------------------
@@ -190,6 +229,17 @@ impl Parser [
     ]
 
     fun parse_block(self) -> List<Stmt> [
+        if self.too_deep() [
+            let empty: List<Stmt> = []
+            end empty
+        ]
+        self.depth = self.depth + 1
+        let inner = self.parse_block_at_depth()
+        self.depth = self.depth - 1
+        end inner
+    ]
+
+    fun parse_block_at_depth(self) -> List<Stmt> [
         self.expect(Open, none())
         self.skip_newlines_collect_comments()
         let stmts: List<Stmt> = []
@@ -510,6 +560,16 @@ impl Parser [
     ]
 
     fun parse_type(self) -> TypeRef [
+        if self.too_deep() [
+            end TypeRef("Int", none(), none())
+        ]
+        self.depth = self.depth + 1
+        let inner = self.parse_type_at_depth()
+        self.depth = self.depth - 1
+        end inner
+    ]
+
+    fun parse_type_at_depth(self) -> TypeRef [
         if self.check(LParen, none()) [
             !!! (0.7) typ krotki `(A, B, ...)`
             self.advance()
@@ -545,6 +605,9 @@ impl Parser [
             end TypeRef("Fn", some(make_tuple_type(fparams)), some(fret))
         ]
         let name_tok = self.advance()
+        if name_tok.kind == Ident [
+            self.mark(name_tok.clone(), "type", name_tok.value.clone())
+        ]
         let generic: Option<TypeRef> = none()
         let generic2: Option<TypeRef> = none()
         if self.check(LAngle, none()) [
@@ -567,7 +630,9 @@ impl Parser [
             self.advance()
             let names: List<Str> = []
             while not self.check(RParen, none()) and not self.at_end() [
-                names.push(self.expect(Ident, none()).value)
+                let tn = self.expect(Ident, none())
+                self.mark(tn.clone(), "decl", tn.value.clone())
+                names.push(tn.value)
                 if not self.check(Comma, none()) [
                     break
                 ]
@@ -595,7 +660,9 @@ impl Parser [
             ]
             end LetStmt(tmp_name, none(), tup_value, false)
         ]
-        let name = self.expect(Ident, none()).value
+        let name_tok = self.expect(Ident, none())
+        self.mark(name_tok.clone(), "decl", name_tok.value.clone())
+        let name = name_tok.value
         let type_ref: Option<TypeRef> = none()
         if self.check(Colon, none()) [
             self.advance()
@@ -637,7 +704,9 @@ impl Parser [
                 ]
                 self.advance()
             ] else [
-                let pname = self.expect(Ident, none()).value
+                let ptok = self.expect(Ident, none())
+                self.mark(ptok.clone(), "decl", ptok.value.clone())
+                let pname = ptok.value
                 let ptype: Option<TypeRef> = none()
                 if self.check(Colon, none()) [
                     self.advance()
@@ -696,8 +765,13 @@ impl Parser [
     !! ROZBUDOWA (async) - wspolna implementacja dla `fun` i `async fun`.
     fun parse_fun_ex(self, is_async: Bool) -> Stmt [
         self.expect(Keyword, some("fun"))
-        let name = self.expect(Ident, none()).value
+        let name_tok = self.expect(Ident, none())
+        self.mark(name_tok.clone(), "def", name_tok.value.clone())
+        let name = name_tok.value
         let type_params = self.parse_type_params()
+        let outer_scope = self.scope
+        self.scope_count = self.scope_count + 1
+        self.scope = self.scope_count
         let params = self.parse_params()
         let ret_type: Option<TypeRef> = none()
         if self.check(Op, some("->")) [
@@ -705,6 +779,7 @@ impl Parser [
             ret_type = some(self.parse_type())
         ]
         let body = self.parse_block()
+        self.scope = outer_scope
         end FunDecl(name, params, ret_type, body, false, type_params, is_async)
     ]
 
@@ -750,12 +825,16 @@ impl Parser [
 
     fun parse_for(self) -> Stmt [
         self.expect(Keyword, some("for"))
-        let var = self.expect(Ident, none()).value
+        let var_tok = self.expect(Ident, none())
+        self.mark(var_tok.clone(), "decl", var_tok.value.clone())
+        let var = var_tok.value
         if self.check(Comma, none()) [
             !! (0.6) `for k, v in dict.items()` - dwie zmienne, zapisane w
             !! `ForStmt` jako jedna nazwa `"k, v"` (patrz `for_var_names`).
             self.advance()
-            let second = self.expect(Ident, none()).value
+            let second_tok = self.expect(Ident, none())
+            self.mark(second_tok.clone(), "decl", second_tok.value.clone())
+            let second = second_tok.value
             var = var + ", " + second
         ]
         self.expect(Keyword, some("in"))
@@ -833,13 +912,17 @@ impl Parser [
 
     fun parse_struct(self) -> Stmt [
         self.expect(Keyword, some("struct"))
-        let name = self.expect(Ident, none()).value
+        let name_tok = self.expect(Ident, none())
+        self.mark(name_tok.clone(), "def", name_tok.value.clone())
+        let name = name_tok.value
         let type_params = self.parse_type_params()
         self.expect(Open, none())
         self.skip_newlines()
         let fields: List<Param> = []
         while not self.check(Close, none()) and not self.at_end() [
-            let fname = self.expect(Ident, none()).value
+            let fname_tok = self.expect(Ident, none())
+            self.mark(fname_tok.clone(), "field", fname_tok.value.clone())
+            let fname = fname_tok.value
             self.expect(Colon, none())
             let ftype = self.parse_type()
             fields.push(Param(fname, some(ftype), none()))
@@ -854,13 +937,17 @@ impl Parser [
 
     fun parse_enum(self) -> Stmt [
         self.expect(Keyword, some("enum"))
-        let name = self.expect(Ident, none()).value
+        let name_tok = self.expect(Ident, none())
+        self.mark(name_tok.clone(), "def", name_tok.value.clone())
+        let name = name_tok.value
         let type_params = self.parse_type_params()
         self.expect(Open, none())
         self.skip_newlines()
         let variants: List<EnumVariant> = []
         while not self.check(Close, none()) and not self.at_end() [
-            let vname = self.expect(Ident, none()).value
+            let vname_tok = self.expect(Ident, none())
+            self.mark(vname_tok.clone(), "variant", vname_tok.value.clone())
+            let vname = vname_tok.value
             let vfields: List<TypeRef> = []
             if self.check(LParen, none()) [
                 self.advance()
@@ -893,13 +980,17 @@ impl Parser [
     !!! wyprodukowac spurious ostrzezenia.
     fun parse_impl(self) -> Stmt [
         self.expect(Keyword, some("impl"))
-        let struct_name = self.expect(Ident, none()).value
+        let struct_name_tok = self.expect(Ident, none())
+        self.mark(struct_name_tok.clone(), "type", struct_name_tok.value.clone())
+        let struct_name = struct_name_tok.value
         let impl_trait = ""
         if self.check(Keyword, some("for")) [
             !!! (0.7) `impl Trait for Typ [ ... ]`
             self.advance()
             impl_trait = struct_name.clone()
-            struct_name = self.expect(Ident, none()).value
+            let target_tok = self.expect(Ident, none())
+            self.mark(target_tok.clone(), "type", target_tok.value.clone())
+            struct_name = target_tok.value
         ]
         let type_params = self.parse_type_params()
         if impl_trait != "" [
@@ -938,7 +1029,13 @@ impl Parser [
                     self.advance()
                     method_async = true
                 ]
+                let mark_at = self.exprs.len()
                 let m = self.parse_fun_ex(method_async)
+                if self.exprs.len() > mark_at [
+                    !! pierwszy wpis to nazwa funkcji - w `impl` jest to metoda
+                    let first_mark = self.exprs[mark_at].clone()
+                    self.exprs[mark_at] = ExprPos(first_mark.line, first_mark.col, first_mark.len, "method", first_mark.name.clone(), first_mark.scope)
+                ]
                 if is_pub_method [
                     match m [
                         FunDecl(name, params, ret_type, body, mip, type_params2, m_is_async) -> [
@@ -960,7 +1057,9 @@ impl Parser [
     !!! znacznik `[ExprStmt(NullLit)]` (= wymagana).
     fun parse_trait(self) -> Stmt [
         self.expect(Keyword, some("trait"))
-        let tname = self.expect(Ident, none()).value
+        let tname_tok = self.expect(Ident, none())
+        self.mark(tname_tok.clone(), "def", tname_tok.value.clone())
+        let tname = tname_tok.value
         self.expect(Open, none())
         self.skip_newlines()
         let methods: List<Stmt> = []
@@ -977,7 +1076,9 @@ impl Parser [
                     self.advance()
                 ]
                 self.expect(Keyword, some("fun"))
-                let mname = self.expect(Ident, none()).value
+                let mname_tok = self.expect(Ident, none())
+                self.mark(mname_tok.clone(), "method", mname_tok.value.clone())
+                let mname = mname_tok.value
                 let mtp = self.parse_type_params()
                 let mparams = self.parse_params()
                 let mret: Option<TypeRef> = none()
@@ -1005,12 +1106,16 @@ impl Parser [
         self.skip_newlines()
         let arms: List<MatchArm> = []
         while not self.check(Close, none()) and not self.at_end() [
-            let vname = self.expect(Ident, none()).value
+            let vname_tok = self.expect(Ident, none())
+            self.mark(vname_tok.clone(), "variant", vname_tok.value.clone())
+            let vname = vname_tok.value
             let binds: List<Str> = []
             if self.check(LParen, none()) [
                 self.advance()
                 while not self.check(RParen, none()) [
-                    binds.push(self.expect(Ident, none()).value)
+                    let bt = self.expect(Ident, none())
+                    self.mark(bt.clone(), "decl", bt.value.clone())
+                    binds.push(bt.value)
                     if not self.check(Comma, none()) [
                         break
                     ]
@@ -1035,7 +1140,13 @@ impl Parser [
 
     fun parse_or(self) -> Expr [
         let left = self.parse_and()
+        let terms = 0
         while self.check(Keyword, some("or")) or self.check(Op, some("||")) [
+            terms = terms + 1
+            if self.too_long(terms) [
+                break
+            ]
+            self.mark(self.cur(), "binop", self.cur().value.clone())
             self.advance()
             let right = self.parse_and()
             left = BinOp("or", left, right)
@@ -1045,7 +1156,13 @@ impl Parser [
 
     fun parse_and(self) -> Expr [
         let left = self.parse_not()
+        let terms = 0
         while self.check(Keyword, some("and")) or self.check(Op, some("&&")) [
+            terms = terms + 1
+            if self.too_long(terms) [
+                break
+            ]
+            self.mark(self.cur(), "binop", self.cur().value.clone())
             self.advance()
             let right = self.parse_not()
             left = BinOp("and", left, right)
@@ -1055,6 +1172,7 @@ impl Parser [
 
     fun parse_not(self) -> Expr [
         if self.check(Keyword, some("not")) or self.check(Op, some("!")) [
+            self.mark(self.cur(), "unop", "not")
             self.advance()
             let operand = self.parse_not()
             end UnaryOp("not", operand)
@@ -1065,6 +1183,7 @@ impl Parser [
     fun parse_comparison(self) -> Expr [
         let left = self.parse_additive()
         while (self.check(Op, none()) and (self.cur().value == "==" or self.cur().value == "!=" or self.cur().value == "<=" or self.cur().value == ">=")) or self.check(LAngle, none()) or self.check(RAngle, none()) [
+            self.mark(self.cur(), "binop", self.cur().value.clone())
             let op = self.advance().value
             let right = self.parse_additive()
             left = BinOp(op, left, right)
@@ -1074,7 +1193,13 @@ impl Parser [
 
     fun parse_additive(self) -> Expr [
         let left = self.parse_mult()
+        let terms = 0
         while self.check(Op, none()) and (self.cur().value == "+" or self.cur().value == "-") [
+            terms = terms + 1
+            if self.too_long(terms) [
+                break
+            ]
+            self.mark(self.cur(), "binop", self.cur().value.clone())
             let op = self.advance().value
             let right = self.parse_mult()
             left = BinOp(op, left, right)
@@ -1084,7 +1209,13 @@ impl Parser [
 
     fun parse_mult(self) -> Expr [
         let left = self.parse_unary()
+        let terms = 0
         while self.check(Op, none()) and (self.cur().value == "*" or self.cur().value == "/" or self.cur().value == "%") [
+            terms = terms + 1
+            if self.too_long(terms) [
+                break
+            ]
+            self.mark(self.cur(), "binop", self.cur().value.clone())
             let op = self.advance().value
             let right = self.parse_unary()
             left = BinOp(op, left, right)
@@ -1093,19 +1224,32 @@ impl Parser [
     ]
 
     fun parse_unary(self) -> Expr [
+        if self.too_deep() [
+            end NullLit
+        ]
+        self.depth = self.depth + 1
+        let inner = self.parse_unary_at_depth()
+        self.depth = self.depth - 1
+        end inner
+    ]
+
+    fun parse_unary_at_depth(self) -> Expr [
         !! ROZBUDOWA (async/coroutines) - `await wyrazenie` i `spawn wywolanie`
         !! (kodowane jako `UnaryOp("await"|"spawn", ...)` - bez nowych wariantow Expr).
         if self.check(Keyword, some("await")) [
+            self.mark(self.cur(), "unop", "await")
             self.advance()
             let awaited = self.parse_unary()
             end UnaryOp("await", awaited)
         ]
         if self.check(Keyword, some("spawn")) [
+            self.mark(self.cur(), "unop", "spawn")
             self.advance()
             let spawned = self.parse_unary()
             end UnaryOp("spawn", spawned)
         ]
         if self.check(Op, none()) and (self.cur().value == "-" or self.cur().value == "+") [
+            self.mark(self.cur(), "unop", self.cur().value.clone())
             let op = self.advance().value
             let operand = self.parse_unary()
             end UnaryOp(op, operand)
@@ -1123,14 +1267,19 @@ impl Parser [
         let expr = self.parse_primary()
         while true [
             if self.check(LParen, none()) [
+                self.mark(self.cur(), "call", "")
                 self.advance()
+                !! argumenty moga stac w kolejnych liniach (takze z przecinkiem na koncu)
+                self.skip_newlines()
                 let args: List<Expr> = []
-                while not self.check(RParen, none()) [
+                while not self.check(RParen, none()) and not self.at_end() [
                     args.push(self.parse_expr())
+                    self.skip_newlines()
                     if not self.check(Comma, none()) [
                         break
                     ]
                     self.advance()
+                    self.skip_newlines()
                 ]
                 self.expect(RParen, none())
                 expr = Call(expr, args)
@@ -1146,7 +1295,9 @@ impl Parser [
                         pi = pi + 1
                     ]
                 ] else [
-                    let name = self.expect(Ident, none()).value
+                    let name_tok = self.expect(Ident, none())
+                    self.mark(name_tok.clone(), "attr", name_tok.value.clone())
+                    let name = name_tok.value
                     expr = Attr(expr, name)
                 ]
             ] elif self.check(LAngle, none()) and self.looks_like_type_args() [
@@ -1163,13 +1314,16 @@ impl Parser [
                 self.expect(RAngle, none())
                 expr = TypeApp(expr, targs)
             ] elif self.check(Keyword, some("as")) [
+                self.mark(self.cur(), "cast", "")
                 self.advance()
                 let cast_type = self.parse_type()
                 expr = Cast(expr, cast_type)
             ] elif self.check(Question, none()) [
+                self.mark(self.cur(), "try", "")
                 self.advance()
                 expr = TryOp(expr)
             ] elif self.check(Open, none()) and self.cur().tight [
+                self.mark(self.cur(), "index", "")
                 self.advance()
                 let index = self.parse_expr()
                 self.expect(Close, none())
@@ -1268,8 +1422,16 @@ impl Parser [
                         lit = ""
                     ]
                     let inner = content.slice(i + 1, j - 1)
-                    let sub = Parser(tokenize(inner), 0, [], [], [], [], [], 0)
+                    let sub = Parser(tokenize(inner), 0, [], [], [], [], [], 0, [], 0, 0, 0)
                     let sub_expr = sub.parse_expr()
+                    !! pozycje wyrazen z `{...}`: `inner` zaczyna sie w kolumnie
+                    !! `col + 3 + i` (tresc napisu jest przepisana doslownie z pliku)
+                    let pi = 0
+                    while pi < sub.exprs.len() [
+                        let pe = sub.exprs[pi].clone()
+                        self.exprs.push(ExprPos(line, col + 2 + i + pe.col, pe.len, pe.kind.clone(), pe.name.clone(), self.scope))
+                        pi = pi + 1
+                    ]
                     let ei = 0
                     while ei < sub.errors.len() [
                         self.errors.push(sub.errors[ei].clone())
@@ -1333,6 +1495,7 @@ impl Parser [
         ]
         if t.kind == Number [
             self.advance()
+            self.mark(t.clone(), "num", t.value.clone())
             end NumberLit(t.value)
         ]
         if t.kind == FStrLit [
@@ -1341,22 +1504,27 @@ impl Parser [
         ]
         if t.kind == StrLit [
             self.advance()
+            self.mark(t.clone(), "str", "")
             end StringLit(t.value, false)
         ]
         if t.kind == Keyword and (t.value == "true" or t.value == "false") [
             self.advance()
+            self.mark(t.clone(), "bool", t.value.clone())
             end BoolLit(t.value == "true")
         ]
         if t.kind == Keyword and t.value == "null" [
             self.advance()
+            self.mark(t.clone(), "null", "")
             end NullLit
         ]
         if t.kind == Keyword and t.value == "self" [
             self.advance()
+            self.mark(t.clone(), "ident", "self")
             end IdentExpr("self")
         ]
         if t.kind == Ident [
             self.advance()
+            self.mark(t.clone(), "ident", t.value.clone())
             end IdentExpr(t.value)
         ]
         if t.kind == LParen [
@@ -1433,7 +1601,7 @@ fun for_num_parts(num: Str) -> List<Str> [
 !!! `parse_checked()` ponizej zamiast tego.
 fun parse(source: Str) -> Program [
     let tokens = tokenize(source)
-    let p = Parser(tokens, 0, [], [], [], [], [], 0)
+    let p = Parser(tokens, 0, [], [], [], [], [], 0, [], 0, 0, 0)
     end p.parse_program()
 ]
 
@@ -1457,7 +1625,7 @@ struct ParseResult [
 !!! niepuste).
 fun parse_checked(source: Str) -> ParseResult [
     let tokens = tokenize(source)
-    let p = Parser(tokens, 0, [], [], [], [], [], 0)
+    let p = Parser(tokens, 0, [], [], [], [], [], 0, [], 0, 0, 0)
     let prog = p.parse_program()
     end ParseResult(prog, p.errors)
 ]
