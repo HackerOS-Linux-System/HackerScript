@@ -280,3 +280,20 @@ fun str_to_float(s: Str) -> Option<Float> [
         ]
     ]
 ]
+
+!! Male / wielkie litery (Unicode).
+fun str_lower(s: Str) -> Str [
+    let out = ""
+    native {Rust} [
+        out = s.to_lowercase();
+    ]
+    end out
+]
+
+fun str_upper(s: Str) -> Str [
+    let out = ""
+    native {Rust} [
+        out = s.to_uppercase();
+    ]
+    end out
+]
