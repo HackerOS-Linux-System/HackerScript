@@ -351,8 +351,77 @@ fun lsp_send_result(id_json: Str, result_json: Str) [
 !!! NIE jest deklarowane (uzywamy push-owego
 !!! `publishDiagnostics`, nie pull-owego `textDocument/diagnostic` z
 !!! LSP 3.17 - prostszy model, wystarczajacy dla Etapu 2a).
+!!! Szybkie poprawki z diagnostyk "... czy chodzilo o 'X'?" przyslanych przez edytor.
+fun lsp_code_actions_json(uri: Str, params: Str) -> Str [
+    let actions: List<Str> = []
+    match json_parse(params) [
+        Ok(root) -> [
+            match json_obj_get(root, "context") [
+                Some(ctx) -> [
+                    match json_obj_get(ctx, "diagnostics") [
+                        Some(list) -> [
+                            match list [
+                                JsonArray(items) -> [
+                                    let i = 0
+                                    while i < items.len() [
+                                        let action = lsp_fix_for(uri.clone(), items[i].clone())
+                                        if action != "" [
+                                            actions.push(action)
+                                        ]
+                                        i = i + 1
+                                    ]
+                                ]
+                                _ -> [
+                                ]
+                            ]
+                        ]
+                        None -> [
+                        ]
+                    ]
+                ]
+                None -> [
+                ]
+            ]
+        ]
+        Err(_e) -> [
+        ]
+    ]
+    end "[" + str_join(actions, ",") + "]"
+]
+
+fun lsp_fix_for(uri: Str, diag: JsonValue) -> Str [
+    let message = ""
+    match json_obj_get(diag.clone(), "message") [
+        Some(m) -> [
+            match json_as_str(m) [
+                Some(ms) -> [
+                    message = ms
+                ]
+                None -> [
+                ]
+            ]
+        ]
+        None -> [
+        ]
+    ]
+    let parts = str_split(message, "czy chodzilo o '")
+    if parts.len() != 2 [
+        end ""
+    ]
+    let tail = str_split(parts[1].clone(), "'")
+    let name: Str = tail[0].clone()
+    match json_obj_get(diag, "range") [
+        Some(range) -> [
+            end "{\"title\":" + json_escape_string("Zamien na '" + name + "'") + ",\"kind\":\"quickfix\",\"edit\":{\"changes\":{" + json_escape_string(uri) + ":[{\"range\":" + json_stringify(range) + ",\"newText\":" + json_escape_string(name.clone()) + "}]}}}"
+        ]
+        None -> [
+            end ""
+        ]
+    ]
+]
+
 fun lsp_capabilities_json() -> Str [
-    end "{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"documentFormattingProvider\":true,\"definitionProvider\":true,\"referencesProvider\":true,\"renameProvider\":true,\"documentSymbolProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]}},\"serverInfo\":{\"name\":\"hackerc-lsp\",\"version\":\"0.7\"}}"
+    end "{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"codeActionProvider\":true,\"documentFormattingProvider\":true,\"definitionProvider\":true,\"referencesProvider\":true,\"renameProvider\":true,\"documentSymbolProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]}},\"serverInfo\":{\"name\":\"hackerc-lsp\",\"version\":\"0.7\"}}"
 ]
 
 !!! Pomocnicy do zadan pozycyjnych (hover/definition/
@@ -620,6 +689,8 @@ fun lsp_run() [
                                             lsp_send_result(id_json, "null")
                                         ]
                                     ]
+                                ] elif method == "textDocument/codeAction" [
+                                    lsp_send_result(id_json, lsp_code_actions_json(lsp_params_uri(params.clone()), json_stringify(params.clone())))
                                 ] elif method == "textDocument/hover" or method == "textDocument/definition" or method == "textDocument/completion" or method == "textDocument/rename" or method == "textDocument/references" or method == "textDocument/documentSymbol" [
                                     !! Etap 2b/2c (docs/LSP.md) - zadania pozycyjne. Nieznany
                                     !! dokument -> `null` (poprawna odpowiedz LSP, nie blad).
