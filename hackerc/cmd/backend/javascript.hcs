@@ -1006,7 +1006,12 @@ impl JsGen [
                 self.emit("class " + js_ident(nm.clone()) + " { constructor(t, v) { this.$ = t; this.v = v; } [Symbol.for('nodejs.util.inspect.custom')](d, o, insp) { return this.v.length ? this.$ + '(' + this.v.map(x => insp(x, o)).join(', ') + ')' : this.$; } }")
             ]
             ImplDecl(nm, ms, ds) -> [
-                self.emit_impl(nm.clone(), ms.clone())
+                !! sama deklaracja `trait` (nazwa `@trait:X`) nie ma odpowiednika w JS -
+                !! metody trafiaja na typ z `impl X for T`
+                let owner: Str = nm.clone()
+                if not (owner.len() > 7 and owner.slice(0, 7) == "@trait:") [
+                    self.emit_impl(nm.clone(), ms.clone())
+                ]
             ]
             RegionBlock(sigs) -> [
                 self.fail("`region [ ... ]` (FFI)")
@@ -1098,7 +1103,7 @@ fun js_assemble_runtime(body: Str, site: Bool) -> Str [
             if not included[c] [
                 let cname = chunks[c * 3].clone()
                 let allowed = true
-                if site and cname == "node_io" [
+                if site and (cname == "node_io" or cname == "std_node" or cname == "std_http") [
                     allowed = false
                 ]
                 if not site and (cname == "web_dom" or cname == "web_router") [
