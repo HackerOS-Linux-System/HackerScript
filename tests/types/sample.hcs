@@ -1,0 +1,13 @@
+struct P [ name: Str, age: Int ]
+
+fun older(p: P) -> Int [
+    end p.age + 1
+]
+
+fun main() [
+    let ps: List<P> = [P("a", 1)]
+    for p in ps [
+        log(older(p), p.name.len(), ps[0].age > 0)
+    ]
+    end
+]
