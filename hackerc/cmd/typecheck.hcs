@@ -514,6 +514,7 @@ impl FnChecker [
                 self.visit_expr(expr)
             ]
             MatchStmt(subject, arms) -> [
+                let subject_type = infer_expr_type_sv(subject.clone(), self.sigs, self.vars)
                 self.visit_expr(subject)
                 let i2 = 0
                 let n2 = arms.len()
@@ -521,8 +522,9 @@ impl FnChecker [
                     let arm = arms[i2].clone()
                     let j = 0
                     let bn = arm.binds.len()
+                    let bind_types = match_bind_types(subject_type.clone(), arm.variant.clone(), bn, self.sigs)
                     while j < bn [
-                        self.declare_var(arm.binds[j], none())
+                        self.declare_var(arm.binds[j], bind_types[j].clone())
                         j = j + 1
                     ]
                     self.visit_stmts(arm.body)
@@ -1049,7 +1051,7 @@ fun main() [
     let bad_fn = FunDecl("bad", [], some(TypeRef("Int", none(), none())), bad_body, false, [], false)
     let ok_body: List<Stmt> = [ReturnStmt(some(BinOp("+", NumberLit("1"), NumberLit("2"))))]
     let ok_fn = FunDecl("ok", [], some(TypeRef("Int", none(), none())), ok_body, false, [], false)
-    let prog = Program([bad_fn, ok_fn], [], [], [], [])
+    let prog = Program([bad_fn, ok_fn], [], [], [], [], [])
     let diags = check_program(prog, [], "")
     log("liczba diagnostyk:", diags.len())
 ]
