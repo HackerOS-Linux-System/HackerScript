@@ -28,6 +28,36 @@ PID/IPC/UTS, osobny `/proc`, RO dla wszystkich montowań, seccomp także dla `bw
 `std:term` (`term_parse_key`, `term_read_key` - sprawdzone przez pseudo-terminal), `std:http`
 (strumieniowanie `http_stream_*`), LSP `rename`/`references` w workspace.
 
+## Pozycje wyrażeń, typy w `match`, LSP, testy
+
+* Pozycje wyrażeń są w tabeli `Program.exprs` (obok AST); diagnostyki semantyczne podają dokładną kolumnę. Wnętrza `{..}` w `f"..."` nie mają pozycji.
+* Zmienne z gałęzi `match` dostają typ (`Option`, `Result`, własne `enum` bez pól generycznych).
+* LSP: `hover`/`definition`/`references`/`rename` zmiennych lokalnych korzystają z AST. `references`/`rename` symboli globalnych i pól też korzystają z AST (także w `f"..."`); `rename` pola lub metody o niejednoznacznej nazwie (kilka deklaracji, np. `trait` + `impl`) jest odmawiany. Pliki z błędem parsowania są przeszukiwane tekstowo.
+* `tests/run.sh` uruchamia testy Rust, JavaScript, Kotlin i LSP.
+* `scripts/build.sh` buduje łańcuch od starszego `hackerc` 0.7 (`HACKERC_STAGE0`) do punktu stałego. [brak] opublikowana binarka stage0.
+
+## Narzędzia i wydajność
+
+* `hackerc run` (cache), `hackerc test --js --filter`, podpowiedzi „czy chodziło o…” z szybką poprawką w LSP.
+* `editors/vscode/` (rozszerzenie), `scripts/build_playground.sh` (kompilator w WASM).
+* Transpilacja: usunięte pętle o koszcie kwadratowym, mniej kopii, `mimalloc` (wymaga kompilatora C); ok. 17 tys. linii w ok. 1,2 s (było ok. 20 s).
+* `cargo build --profile fast` dla szybkiej przebudowy. [brak] przyrostowa transpilacja i równoległe parsowanie.
+
+## Stdlib i warstwa typów
+
+* `tests/stdlib/run.sh` sprawdza ten sam program na Rust, JavaScript i Kotlinie (C# i Swift poza testem; bez HTTP i `ui_*`).
+* `rename` pól i metod o tej samej nazwie rozróżnia je po typie odbiorcy, gdy to zmienna lub `self`.
+* `type_table` (typeinfer.hcs) daje typ wyrażeniom z pozycją; `hackerc types <plik>` pokazuje pokrycie (na źródłach kompilatora 44-82%). Korzysta z niej hover pól.
+* [brak] `semcheck`, `typecheck` i codegen nadal mają własne otoczenia typów.
+* Codegen Rust: porównania `Str` z literałem i `&pole` bez kopii, `for` po referencjach, gdy czyta tylko pola liczbowe i `.len()`. Transpilacja kompilatora ok. 1,9x szybsza.
+* [brak] Wspólna reprezentacja pośrednia backendów.
+
+## Parser i stdlib w JavaScript
+
+* Argumenty wywołań mogą stać w kolejnych liniach.
+* Limity: 200 poziomów zagnieżdżenia, 1000 operatorów tego samego rodzaju pod rząd.
+* `hackerc js`: stdlib `path_*`, `str_*`, `math_*`, `env_*`, pliki, JSON i HTTP (Node). [brak] `ui_*`.
+
 ## Język i `hackerc`
 
 * [częściowe] Backendy JS (tablice, `t.0`→`t[0]`, domknięcia jednowyrażeniowe) i Kotlin (`Pair`/`Triple`,
@@ -39,10 +69,10 @@ PID/IPC/UTS, osobny `/proc`, RO dla wszystkich montowań, seccomp także dla `bw
 * [częściowe] Pozycje (linia/kolumna) mają w AST tylko instrukcje; diagnostyki wyrażeń szukają miejsca
   w tekście instrukcji. Błędy `rustc` wskazują `.rs`; `hackerc rsmap <log> [katalog]` i `hackerc test` dopisują `.hcs:linia` początku elementu najwyższego poziomu (nie dokładnej linii).
 * [częściowe] `codegen.hcs` ~2000 linii (+ `codegen_stmt`, `codegen_types`, `codegen_analysis`), `project.hcs` ~1900 linii
-  (`build_project` to nadal ~900 linii w jednej funkcji). Wymaga stage0 z poprawką propagacji `&mut self` między plikami (0.7).
+  (`build_project` to nadal ~620 linii w jednej funkcji). Wymaga stage0 z poprawką propagacji `&mut self` między plikami (0.7).
 * [brak] Warunkowa kompilacja `use <os:...>` na poziomie pliku (jest na poziomie projektu).
 * [niezweryfikowane] Czas samohostowania po dodaniu cache (wcześniej ~20 s → ~133 s); nie mierzono w tej rundzie.
-* [brak] Wnioskowanie typów dla zmiennych z `match`-owych wzorców (np. `Ok(h) -> h.slice(..)` wymaga
+* [częściowe] Wnioskowanie typów zmiennych z `match` działa tylko, gdy znany jest typ dopasowywanej wartości (np. `Ok(h)` z funkcji o typie `Result`).
   `let hs: Str = h.clone()`); to samo ograniczenie dotyka `hackerc`.
 
 ## Backendy i FFI
@@ -90,4 +120,4 @@ PID/IPC/UTS, osobny `/proc`, RO dla wszystkich montowań, seccomp także dla `bw
 
 ## Testy
 
-* [częściowe] `tests/run.sh` (patrz wyżej). Brak: testów backendów JS/Kotlin, trybu website i LSP (LSP sprawdzony ręcznie).
+* [częściowe] `tests/run.sh` (patrz wyżej). Brak: testów trybu website; testy JS/Kotlin/LSP obejmują tylko podstawy.
