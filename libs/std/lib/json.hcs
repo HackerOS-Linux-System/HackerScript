@@ -407,3 +407,43 @@ fun json_escape_string(s: Str) -> Str [
     out = out + "\""
     end out
 ]
+
+!! Dostep do pol i wartosci - te same nazwy co w backendach JS/Kotlin/C#/Swift.
+fun json_get(v: JsonValue, key: Str) -> Option<JsonValue> [
+    match v [
+        JsonObject(entries) -> [
+            let i = 0
+            while i < entries.len() [
+                if entries[i].key == key [
+                    end some(entries[i].value.clone())
+                ]
+                i = i + 1
+            ]
+        ]
+        _ -> [
+        ]
+    ]
+    end none()
+]
+
+fun json_as_str(v: JsonValue) -> Option<Str> [
+    match v [
+        JsonString(s) -> [
+            end some(s.clone())
+        ]
+        _ -> [
+            end none()
+        ]
+    ]
+]
+
+fun json_as_float(v: JsonValue) -> Option<Float> [
+    match v [
+        JsonNumber(n) -> [
+            end some(n.clone())
+        ]
+        _ -> [
+            end none()
+        ]
+    ]
+]
