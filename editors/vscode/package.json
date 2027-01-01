@@ -1,0 +1,19 @@
+{
+  "name": "hackerscript",
+  "displayName": "HackerScript",
+  "description": "Kolorowanie, snippety i LSP (hackerc lsp) dla HackerScript",
+  "version": "0.0.1",
+  "publisher": "hackeros",
+  "license": "SEE LICENSE IN ../../LICENSE",
+  "engines": { "vscode": "^1.82.0" },
+  "categories": ["Programming Languages"],
+  "main": "./extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "languages": [{ "id": "hackerscript", "aliases": ["HackerScript"], "extensions": [".hcs"], "configuration": "./language-configuration.json" }],
+    "grammars": [{ "language": "hackerscript", "scopeName": "source.hcs", "path": "./syntaxes/hackerscript.tmLanguage.json" }],
+    "snippets": [{ "language": "hackerscript", "path": "./snippets/hackerscript.json" }],
+    "configuration": { "title": "HackerScript", "properties": { "hackerscript.compilerPath": { "type": "string", "default": "hackerc", "scope": "machine", "description": "Sciezka do hackerc" } } }
+  },
+  "dependencies": { "vscode-languageclient": "9.0.1" }
+}
